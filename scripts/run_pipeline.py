@@ -235,7 +235,10 @@ def main():
     spark.sparkContext.setLogLevel("WARN")
     log(f"Spark {spark.version}, default parallelism "
         f"{spark.sparkContext.defaultParallelism}")
-    raw = spark.read.parquet(args.input)
+    # The raw files sit in part-N/ subfolders that are not key=value
+    # partitions, so read every Parquet file below the input recursively
+    raw = (spark.read.option("recursiveFileLookup", "true")
+           .parquet(args.input))
     profile_stage(spark, raw, args)
     kept = prepare_stage(spark, raw, args)
     describe_stage(spark, kept, args)
