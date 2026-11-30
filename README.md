@@ -11,17 +11,18 @@ Clustering player archetypes and predicting match outcomes in *Deadlock*, with A
 ## Data
 
 - **Source:** Deadlock API public data lake, `match_player` table ([data.deadlock-api.com](https://data.deadlock-api.com); table listing at [deadlock-api.com/data-dumps](https://deadlock-api.com/data-dumps)).
-- **Full table:** 2,106 Parquet files, 567.3M player-match rows, 745 GB (manifest v1801, 2026-11-26).
-- **What we process:** ranked matches only, at least 50 GB of Parquet actually read, copied to our own S3 bucket.
+- **Full table:** 2,239 Parquet files, 595.2M player-match rows, 847.6 GB (manifest v1908, 2026-11-30; the proposal quoted v1801: 2,106 files, 745 GB).
+- **Our raw data:** the newest 162 base files, 60.1 GB, 38.7M player rows, matches from 2026-11-13 to 2026-11-30, in `s3://bdcc-kpande-final-bsdsba2028/raw/match_player/` (private, us-east-1). `scripts/copy_to_s3.py` copied them, and `docs/raw_file_list.json` lists every file.
+- **What we analyze:** ranked matches only, about 19% of the rows (see `notebooks/00_data_peek.ipynb`).
 - **One row:** one player in one match, with hero, rank, outcome, per-tick stat arrays (net worth, damage, healing, farming), item purchases, objectives and death positions.
-- Clustering uses only the first ~8 minutes of each match, so the outcome can't leak into the archetypes.
+- Clustering uses only the first ~8 minutes of each match, so the outcome can't leak into the archetypes. Stat ticks are 3 minutes apart early on, so in practice that means the 6:00 snapshot plus exact item and death times.
 
-**Data never goes in this repo.** It stays in S3, and `.gitignore` blocks Parquet, CSV and other data files.
+**Data never goes in this repo.** It stays in S3, and `.gitignore` blocks Parquet, CSV and other data files. A 248 MB sample file for quick looks sits in `data/sample/` on Jojie (also ignored).
 
 ## Pipeline
 
-1. **Ingest:** copy the ranked subset from the data lake to S3.
-2. **Explore:** describe the raw data, check nulls, and log the filtering funnel.
+1. **Ingest:** copy the newest 60 GB of raw files from the data lake to S3 (`scripts/copy_to_s3.py`). Files mix all match modes, so the ranked filter happens in Spark.
+2. **Explore:** describe the raw data, check nulls, and log the filtering funnel (ranked only, then any cleaning).
 3. **Features:** early-game stats (farming, damage, healing, item timing, deaths) and map-role features (gold share from lane creeps, jungle camps, breakable boxes and urns; average death location).
 4. **Archetypes:** per-hero K-means in Spark MLlib, with k chosen by silhouette score and stability across samples. Gaussian mixture (MLlib) and UMAP + HDBSCAN (on a sample) as robustness checks.
 5. **Descriptive:** Spark SQL win and pick rates per archetype by rank and hero, with confidence intervals.
@@ -31,11 +32,12 @@ Clustering player archetypes and predicting match outcomes in *Deadlock*, with A
 ## Layout
 
 ```text
-notebooks/          analysis notebooks, numbered in run order (see notebooks/README.md)
-scripts/            data copy and EMR bootstrap scripts
-figures/            exported charts used in the report
-docs/proposal.pdf   the submitted proposal
-docs/screenshots/   screenshots the submission requires
+notebooks/              analysis notebooks, numbered in run order (see notebooks/README.md)
+scripts/copy_to_s3.py   copies the raw files from the data lake to S3
+figures/                exported charts used in the report
+docs/proposal.pdf       the submitted proposal
+docs/raw_file_list.json the exact raw files in S3 (keys, sizes, rows, dates)
+docs/screenshots/       screenshots the submission requires
 ```
 
 ## Submission checklist

@@ -4,8 +4,7 @@ Numbered in run order. Put your initials under **Owner** before you start one, s
 
 | Notebook | Stage | Owner |
 |---|---|---|
-| `00_data_peek.ipynb` | First look at one raw file: columns, ranked share, one player's match (runs on Jojie) | |
-| `01_ingest.ipynb` | Copy the ranked subset to S3; list and size the raw files | |
+| `01_ingest.ipynb` | List and size the raw files in S3 (the copy itself is `scripts/copy_to_s3.py`) | |
 | `02_eda.ipynb` | Describe the raw data, nulls, filtering funnel | |
 | `03_features.ipynb` | Early-game and map-role features | |
 | `04_archetypes.ipynb` | Per-hero K-means; GMM and UMAP + HDBSCAN checks | |
