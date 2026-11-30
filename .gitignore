@@ -1,0 +1,59 @@
+# ---- Data: never commit (it lives in S3) ----
+# To commit a small result table on purpose: git add -f path/to/file.csv
+data/
+work/
+*.parquet
+*.parq
+*.orc
+*.avro
+*.csv
+*.tsv
+*.gz
+*.zst
+*.zip
+*.tar
+*.feather
+*.arrow
+*.pkl
+*.pickle
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.db
+*.sqlite
+
+# ---- Spark / Hive local files ----
+spark-warehouse/
+metastore_db/
+derby.log
+checkpoints/
+*.crc
+
+# ---- Jupyter ----
+.ipynb_checkpoints/
+.virtual_documents/
+.Trash-*/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- Credentials: never commit ----
+.env
+.env.*
+.aws/
+*.pem
+*.ppk
+*.key
+.git-credentials
+credentials.json
+
+# ---- OS / editors ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
