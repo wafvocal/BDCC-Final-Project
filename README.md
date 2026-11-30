@@ -21,34 +21,58 @@ Clustering player archetypes and predicting match outcomes in *Deadlock*, with A
 
 ## Pipeline
 
-1. **Ingest:** copy the newest 60 GB of raw files from the data lake to S3 (`scripts/copy_to_s3.py`). Files mix all match modes, so the ranked filter happens in Spark.
-2. **Explore:** describe the raw data, check nulls, and log the filtering funnel (ranked only, then any cleaning).
-3. **Features:** early-game stats (farming, damage, healing, item timing, deaths) and map-role features (gold share from lane creeps, jungle camps, breakable boxes and urns; average death location).
-4. **Archetypes:** per-hero K-means in Spark MLlib, with k chosen by silhouette score and stability across samples. Gaussian mixture (MLlib) and UMAP + HDBSCAN (on a sample) as robustness checks.
-5. **Descriptive:** Spark SQL win and pick rates per archetype by rank and hero, with confidence intervals.
-6. **Predictive:** Spark MLlib classifier for match outcome from hero, rank, team composition, rank gap, bans and each team's archetype mix, with and without archetype.
-7. **Visuals:** archetype radar charts, win rate by archetype, SHAP feature importance, death-location heatmaps.
+1. **Ingest** (`scripts/copy_to_s3.py`, run as an EMR step): copy the newest 162 base files (60.1 GB) from the data lake into S3. From Jojie this ran at about 3 MB/s; inside AWS it took about three minutes.
+2. **Spark job** (`scripts/run_pipeline.py`, which uses the `deadlock_playstyle` package), one EMR step over all 60 GB:
+   1. profile every one of the 164 columns (nulls, empty arrays, ranges, distinct values) and count the values of the categorical ones;
+   2. filter to complete ranked matches (`prepare.filter_funnel`, every step logged with row and match counts);
+   3. build twelve early-game features per player from the 6:00 stats snapshot and items and deaths up to 8:00 (`features.py`);
+   4. cluster each hero's players with K-means, choosing k (2 to 6) by silhouette and half-sample stability, with a Gaussian mixture as a check (`archetypes.py`);
+   5. compute win and pick rates per hero, archetype and rank tier with Wilson 95% intervals (`outcomes.py`);
+   6. fit match-outcome models A to D (logistic regression and gradient-boosted trees) with and without archetypes (`predict.py`).
+3. **Report** (`main.ipynb`, on Jojie): reads the results from S3, adds bootstrap intervals, UMAP + HDBSCAN and SHAP, and draws every figure (`deadlock_playstyle/report.py`).
 
 ## Layout
 
 ```text
-notebooks/              analysis notebooks, numbered in run order (see notebooks/README.md)
-scripts/copy_to_s3.py   copies the raw files from the data lake to S3
-figures/                exported charts used in the report
-docs/proposal.pdf       the submitted proposal
-docs/raw_file_list.json the exact raw files in S3 (keys, sizes, rows, dates)
-docs/screenshots/       screenshots the submission requires
+main.ipynb                  the technical report (run on Jojie; main.html is its export)
+deadlock_playstyle/         the pipeline package, one module per stage, plus report.py for the figures
+scripts/run_pipeline.py     the Spark job (local mode on Jojie for tests, or on EMR)
+scripts/emr_step.sh         runs the copy or the pipeline as an EMR step
+scripts/copy_to_s3.py       copies the raw files from the data lake to S3
+scripts/fetch_assets.py     saves the hero, item and rank lists the job needs
+notebooks/00_data_peek.ipynb  first look at one raw file
+figures/                    figures exported by main.ipynb
+docs/proposal.pdf           the submitted proposal
+docs/raw_file_list.json     the exact raw files in S3 (keys, sizes, rows, dates)
+docs/screenshots/           the S3 listing and EMR Instances-tab screenshots
 ```
+
+## Running it again
+
+1. On Jojie, from the repo root: `python scripts/fetch_assets.py`, then
+   `aws s3 cp data/assets s3://bdcc-kpande-final-bsdsba2028/assets --recursive` and
+   `aws s3 sync deadlock_playstyle s3://bdcc-kpande-final-bsdsba2028/code/deadlock_playstyle --exclude "__pycache__/*"`,
+   `aws s3 sync scripts s3://bdcc-kpande-final-bsdsba2028/code/scripts`,
+   `aws s3 cp docs/raw_file_list.json s3://bdcc-kpande-final-bsdsba2028/code/docs/raw_file_list.json`.
+2. Clone the `bdcc-final-project` EMR cluster (emr-spark-8.1.0, 1 primary + 3 core m5.xlarge). Its instance role has the inline policy `bdcc-final-project-bucket-rw` (read and write on this bucket only).
+3. Add *Custom JAR* steps with JAR `command-runner.jar` and arguments
+   `bash -c "aws s3 cp s3://bdcc-kpande-final-bsdsba2028/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh copy"`
+   (skips files already in S3), then the same with `pipeline` instead of `copy`. Step logs go to `s3://aws-logs-487902442411-us-east-1/elasticmapreduce/<cluster-id>/steps/`.
+4. Open `main.ipynb` on Jojie and run all cells; the first cell copies `results/full` from S3 into `data/results/full`.
+
+To test changes without EMR, run the job on the sample file on Jojie:
+`python scripts/run_pipeline.py --input data/sample --assets data/assets --output data/results_test --local --min-hero-rows 150 --selection-rows 3000 --k-max 5 --gbt-iterations 10`
+(about 15 minutes; `REPORT_RESULTS=data/results_test` points the notebook at it).
 
 ## Submission checklist
 
 **Compliance** (rubric, weighted ×3; each missed item drops the score a level):
 
-- [ ] At least 50 GB of raw data actually read and processed
-- [ ] Descriptive and predictive analytics with Apache Spark and machine learning
-- [ ] Every EMR node, primary included, has at most 16 GB RAM, e.g. m5.xlarge (4 vCPU, 16 GiB). m5.2xlarge and r5.xlarge (32 GiB) break the rule.
-- [ ] Screenshot of `aws s3 ls --no-sign-request --human-readable --summarize --recursive` (or equivalent) on the raw input data
-- [ ] Screenshot of the **Instances** tab of the EMR cluster detail page
+- [x] At least 50 GB of raw data actually read and processed (60.1 GB; the column profile reads every column of every file)
+- [x] Descriptive and predictive analytics with Apache Spark and machine learning
+- [x] Every EMR node, primary included, has at most 16 GB RAM: 1 primary + 3 core m5.xlarge (4 vCPU, 16 GiB)
+- [x] Screenshot of `aws s3 ls --human-readable --summarize --recursive` on the raw input data (`docs/screenshots/raw_data_listing.png`; no `--no-sign-request` because the bucket is private)
+- [x] Screenshot of the **Instances** tab of the EMR cluster detail page (`docs/screenshots/emr_instances_tab.png`)
 - [ ] All relevant files included, except data files
 - [ ] Anonymity: the rubric lists it under compliance, so confirm with the prof what it covers before putting names anywhere
 
