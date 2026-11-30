@@ -4,6 +4,7 @@ Numbered in run order. Put your initials under **Owner** before you start one, s
 
 | Notebook | Stage | Owner |
 |---|---|---|
+| `00_data_peek.ipynb` | First look at one raw file: columns, ranked share, one player's match (runs on Jojie) | |
 | `01_ingest.ipynb` | Copy the ranked subset to S3; list and size the raw files | |
 | `02_eda.ipynb` | Describe the raw data, nulls, filtering funnel | |
 | `03_features.ipynb` | Early-game and map-role features | |
