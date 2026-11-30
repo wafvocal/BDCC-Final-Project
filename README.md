@@ -73,20 +73,20 @@ To test changes without EMR, run the job on the sample file on Jojie:
 - [x] Every EMR node, primary included, has at most 16 GB RAM: 1 primary + 3 core m5.xlarge (4 vCPU, 16 GiB)
 - [x] Screenshot of `aws s3 ls --human-readable --summarize --recursive` on the raw input data (`docs/screenshots/raw_data_listing.png`; no `--no-sign-request` because the bucket is private)
 - [x] Screenshot of the **Instances** tab of the EMR cluster detail page (`docs/screenshots/emr_instances_tab.png`)
-- [ ] All relevant files included, except data files
-- [ ] Anonymity: the rubric lists it under compliance, so confirm with the prof what it covers before putting names anywhere
+- [x] All relevant files included, except data files (code, `main.ipynb`, `main.html`, figures, screenshots; data stays in S3)
+- [ ] Anonymity: the rubric lists it under compliance, so confirm with the prof what it covers before putting names anywhere (the report has no names, but the S3 bucket name contains a username)
 
 **Report** (items the rubric checks explicitly):
 
-- [ ] Problem stated as a single clear sentence or question in the introduction, with an explicit motivation
-- [ ] Data source: what the dataset is and how the Deadlock API collects it
-- [ ] Methodology overview with a pipeline diagram
-- [ ] Every filtering step justified, with the number and % of rows left after it
-- [ ] Nulls: find out why they exist before dropping or imputing
-- [ ] Design choices justified (ranked only, 8-minute window, k, instance type), with alternatives tried
-- [ ] Every figure and table labeled, with a self-contained caption, and referred to in the text
-- [ ] Conclusion answers all three questions; limitations and future work explained in detail
-- [ ] APA references with in-text citations
+- [x] Problem stated as a single clear sentence or question in the introduction, with an explicit motivation (Sections 1.2 and 1.3)
+- [x] Data source: what the dataset is and how the Deadlock API collects it (Section 2.1)
+- [x] Methodology overview with a pipeline diagram (Section 3.1, Figure 2)
+- [x] Every filtering step justified, with the number and % of rows left after it (Sections 3.4 and 5, Table 10)
+- [x] Nulls: find out why they exist before dropping or imputing (Section 4.2)
+- [x] Design choices justified (ranked only, 8-minute window, k, instance type), with alternatives tried (Sections 3.2 to 3.8; GMM and UMAP + HDBSCAN as clustering alternatives, logistic regression and boosted trees as model alternatives)
+- [x] Every figure and table labeled, with a self-contained caption, and referred to in the text
+- [x] Conclusion answers all three questions; limitations and future work explained in detail (Sections 8 and 9)
+- [x] APA references with in-text citations (Section 10)
 
 **Code:** PEP8, a docstring on every function, one-line comments on non-obvious steps, clear variable names.
 

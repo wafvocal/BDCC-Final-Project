@@ -21,7 +21,10 @@ from . import config
 BLUE, ORANGE, GREEN, RED, PURPLE, GREY = (
     "#2f6fb0", "#e08a2c", "#3b9a5b", "#c0423a", "#7a5aa6", "#8a8a8a")
 STYLE_COLORS = {"Fighter": RED, "Laner": BLUE, "Jungler": GREEN,
-                "Box runner": ORANGE, "Healer": PURPLE}
+                "Box runner": ORANGE, "Healer": PURPLE, "Typical": GREY}
+# An archetype whose best style score is below this many standard
+# deviations is close to its hero's average player and is called "Typical"
+TYPICAL_BELOW = 0.25
 # Standardized features that describe each playstyle
 STYLE_AXES = {
     "Fighter": ["z_kill_participation", "z_player_damage_share"],
@@ -87,14 +90,16 @@ def name_archetypes(profiles):
 
     The label is the style whose standardized features are highest for
     that archetype (for example, a "Fighter" has above-average kill
-    participation and hero damage for its hero). The build tag notes a
-    clear tilt towards spirit or weapon items. ``fight_score`` is the
+    participation and hero damage for its hero), or "Typical" if no style
+    score reaches ``TYPICAL_BELOW``. The build tag notes a clear tilt
+    towards spirit or weapon items. ``fight_score`` is the
     Fighter score itself, used to compare archetypes across heroes.
     """
     named = profiles.copy()
     scores = pd.DataFrame({style: named[columns].mean(axis=1)
                            for style, columns in STYLE_AXES.items()})
-    named["style"] = scores.idxmax(axis=1)
+    named["style"] = scores.idxmax(axis=1).where(
+        scores.max(axis=1) >= TYPICAL_BELOW, "Typical")
     named["fight_score"] = scores["Fighter"]
     tilt = named["z_spirit_spend_share"] - named["z_weapon_spend_share"]
     named["build"] = np.select([tilt > 0.5, tilt < -0.5],
@@ -453,12 +458,13 @@ def _density(points, extent, bins=60, smooth=1.0):
 
 
 def death_figure(deaths, named, hero_ids, names, max_time=None):
-    """Map where each archetype dies, one row per hero.
+    """Map where each hero's most passive and most aggressive archetypes die.
 
-    Each row shows the death density of the hero's two largest archetypes
-    and their difference (red: the first archetype dies there more often,
-    blue: the second does). ``max_time`` keeps only deaths up to that game
-    time in seconds.
+    Each row shows one hero: the death density of its archetype with the
+    lowest fight score, of its archetype with the highest fight score, and
+    their difference (red: the passive archetype dies there relatively more
+    often, blue: the aggressive one does). ``max_time`` keeps only deaths
+    up to that game time in seconds.
     """
     if max_time is not None:
         deaths = deaths[deaths["t"] <= max_time]
@@ -468,10 +474,12 @@ def death_figure(deaths, named, hero_ids, names, max_time=None):
                              figsize=(10.5, 3.4 * len(hero_ids)),
                              squeeze=False)
     for row, hero_id in enumerate(hero_ids):
-        hero = (named[named["hero_id"] == hero_id]
-                .sort_values("archetype").head(2))
+        hero = named[named["hero_id"] == hero_id]
+        pair = hero.loc[[hero["fight_score"].idxmin(),
+                         hero["fight_score"].idxmax()]]
         maps = []
-        for col_index, info in enumerate(hero.itertuples()):
+        for col_index, (kind, info) in enumerate(
+                zip(("Most passive", "Most aggressive"), pair.itertuples())):
             points = deaths[(deaths["hero_id"] == hero_id)
                             & (deaths["archetype"] == info.archetype)]
             density = _density(points, extent)
@@ -479,19 +487,17 @@ def death_figure(deaths, named, hero_ids, names, max_time=None):
             ax = axes[row, col_index]
             ax.imshow(np.log1p(density * 1e4), origin="lower",
                       extent=extent, cmap="magma", aspect="equal")
-            ax.set_title(f"{names.get(hero_id, hero_id)}, archetype "
-                         f"{info.archetype}: {info.label}\n"
+            ax.set_title(f"{names.get(hero_id, hero_id)}, {kind.lower()}: "
+                         f"{info.archetype}. {info.label}\n"
                          f"{len(points):,} deaths", fontsize=8.5)
-        if len(maps) == 2:
-            difference = maps[0] - maps[1]
-            limit = np.abs(difference).max() or 1.0
-            axes[row, 2].imshow(difference, origin="lower", extent=extent,
-                                cmap="RdBu_r", vmin=-limit, vmax=limit,
-                                aspect="equal")
-            axes[row, 2].set_title("Difference (red: archetype "
-                                   f"{hero.iloc[0]['archetype']} more, "
-                                   f"blue: {hero.iloc[1]['archetype']} "
-                                   "more)", fontsize=8.5)
+        difference = maps[0] - maps[1]
+        limit = np.abs(difference).max() or 1.0
+        axes[row, 2].imshow(difference, origin="lower", extent=extent,
+                            cmap="RdBu_r", vmin=-limit, vmax=limit,
+                            aspect="equal")
+        axes[row, 2].set_title("Difference (red: passive dies there more,\n"
+                               "blue: aggressive dies there more)",
+                               fontsize=8.5)
         for ax in axes[row]:
             ax.set_xticks([])
             ax.set_yticks([])
