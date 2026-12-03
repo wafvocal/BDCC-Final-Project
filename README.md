@@ -13,7 +13,7 @@ Clustering player archetypes and predicting match outcomes in *Deadlock*, with A
 - **Source:** Deadlock API public data lake, `match_player` table ([data.deadlock-api.com](https://data.deadlock-api.com); table listing at [deadlock-api.com/data-dumps](https://deadlock-api.com/data-dumps)).
 - **Full table:** 2,239 Parquet files, 595.2M player-match rows, 847.6 GB (manifest v1908, 2026-11-30; the proposal quoted v1801: 2,106 files, 745 GB).
 - **Our raw data:** the newest 162 base files, 60.1 GB, 38.7M player rows, matches from 2026-11-13 to 2026-11-30, in `s3://bdcc-kpande-final-bsdsba2028/raw/match_player/` (private, us-east-1). `scripts/copy_to_s3.py` copied them, and `docs/raw_file_list.json` lists every file.
-- **What we analyze:** ranked matches only, about 19% of the rows (see `notebooks/00_data_peek.ipynb`).
+- **What we analyze:** ranked matches only, 14.0% of the rows (5.4M rows, 451,920 matches; Section 4 of `main.ipynb`).
 - **One row:** one player in one match, with hero, rank, outcome, per-tick stat arrays (net worth, damage, healing, farming), item purchases, objectives and death positions.
 - Clustering uses only the first ~8 minutes of each match, so the outcome can't leak into the archetypes. Stat ticks are 3 minutes apart early on, so in practice that means the 6:00 snapshot plus exact item and death times.
 
@@ -57,8 +57,10 @@ docs/screenshots/           the S3 listing and EMR Instances-tab screenshots
 2. Clone the `bdcc-final-project` EMR cluster (emr-spark-8.1.0, 1 primary + 3 core m5.xlarge). Its instance role has the inline policy `bdcc-final-project-bucket-rw` (read and write on this bucket only).
 3. Add *Custom JAR* steps with JAR `command-runner.jar` and arguments
    `bash -c "aws s3 cp s3://bdcc-kpande-final-bsdsba2028/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh copy"`
-   (skips files already in S3), then the same with `pipeline` instead of `copy`. Step logs go to `s3://aws-logs-487902442411-us-east-1/elasticmapreduce/<cluster-id>/steps/`.
-4. Open `main.ipynb` on Jojie and run all cells; the first cell copies `results/full` from S3 into `data/results/full`.
+   (skips files already in S3), then the same with `pipeline` instead of `copy`. Step logs go to `s3://aws-logs-<account-id>-us-east-1/elasticmapreduce/<cluster-id>/steps/`.
+4. Open `main.ipynb` on Jojie and run all cells; the first cell copies `results/full` and, if missing, the asset lists from S3 into `data/`.
+
+Groupmates: the bucket lets your own AWS account read `results/`, `code/` and `assets/`. Run `aws configure` with your own keys on Jojie once, then step 4 works as is.
 
 To test changes without EMR, run the job on the sample file on Jojie:
 `python scripts/run_pipeline.py --input data/sample --assets data/assets --output data/results_test --local --min-hero-rows 150 --selection-rows 3000 --k-max 5 --gbt-iterations 10`
