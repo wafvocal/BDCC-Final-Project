@@ -259,8 +259,12 @@ def pipeline_figure():
 def overview_figure(days, durations, badges, ranks):
     """Plot matches per day, match length and rank of the kept matches."""
     fig, axes = plt.subplots(1, 3, figsize=(12, 3.4))
-    days = days.assign(day=pd.to_datetime(days["day"]))
-    axes[0].plot(days["day"], days["count"], color=BLUE)
+    days = days.assign(day=pd.to_datetime(days["day"])).set_index("day")
+    # A day with no kept matches has no row; show it as zero
+    every_day = pd.date_range(days.index.min(), days.index.max(), freq="D")
+    days = days["count"].reindex(every_day, fill_value=0)
+    axes[0].plot(days.index, days.values, color=BLUE, marker="o",
+                 markersize=3)
     axes[0].set_title("(a) Matches per day")
     axes[0].set_ylabel("Matches")
     axes[0].tick_params(axis="x", rotation=30)
