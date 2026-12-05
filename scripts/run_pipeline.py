@@ -10,9 +10,9 @@ On EMR, from a copy of the repo on the primary node (no Python code runs
 on the executors, so the package only needs to be on the primary):
     spark-submit --deploy-mode client --driver-memory 8g \
         scripts/run_pipeline.py \
-        --input s3://bdcc-kpande-final-bsdsba2028/raw/match_player/ \
-        --assets s3://bdcc-kpande-final-bsdsba2028/assets \
-        --output s3://bdcc-kpande-final-bsdsba2028/results/full
+        --input s3://<bucket>/raw/match_player/ \
+        --assets s3://<bucket>/assets \
+        --output s3://<bucket>/results/full
 
 Quick local test on Jojie (one sample file, small settings):
     python scripts/run_pipeline.py --input data/sample --assets data/assets \

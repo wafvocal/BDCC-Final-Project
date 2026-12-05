@@ -15,6 +15,7 @@ Usage (on Jojie, from the repo root):
     nohup python scripts/copy_to_s3.py > data/copy_to_s3.log 2>&1 &
 """
 import argparse
+import os
 import json
 import signal
 import subprocess
@@ -29,7 +30,8 @@ BASE_URL = "https://data.deadlock-api.com"
 MANIFEST_URL = f"{BASE_URL}/v1/manifest.json"
 # The site rejects Python's default user agent (HTTP 403), so name ours
 HEADERS = {"User-Agent": "bdcc-final-project/0.1 (AIM student project)"}
-BUCKET = "bdcc-kpande-final-bsdsba2028"
+# Destination bucket name, without s3:// (set by --bucket or PROJECT_BUCKET)
+BUCKET = os.environ.get("PROJECT_BUCKET", "")
 REGION = "us-east-1"
 PREFIX = "raw/match_player"
 FILE_LIST = Path(__file__).resolve().parent.parent / "docs/raw_file_list.json"
@@ -186,6 +188,7 @@ def copy_all(files, workers):
 
 def main():
     """Pick the files, skip the ones already in S3, copy the rest."""
+    global BUCKET
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--target-gb", type=float, default=60,
                         help="total size to copy, in GB (default 60)")
@@ -195,7 +198,13 @@ def main():
                         help="pick the files again from the latest manifest")
     parser.add_argument("--dry-run", action="store_true",
                         help="show what would be copied, then stop")
+    parser.add_argument("--bucket", default=BUCKET,
+                        help="destination S3 bucket name, without s3:// "
+                        "(default: the PROJECT_BUCKET environment variable)")
     args = parser.parse_args()
+    if not args.bucket:
+        parser.error("set --bucket or the PROJECT_BUCKET environment variable")
+    BUCKET = args.bucket.removeprefix("s3://").rstrip("/")
 
     selection = load_or_build_file_list(args.target_gb, args.refresh)
     files = selection["file_list"]

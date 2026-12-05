@@ -101,4 +101,5 @@ def table(frame: pd.DataFrame, formats: dict | None = None) -> None:
     from IPython.display import display
     formats = {column: number_format(fmt)
                for column, fmt in (formats or {}).items()}
-    display(frame.style.hide(axis="index").format(formats))
+    # escape="html" keeps text such as array<struct<...>> visible
+    display(frame.style.hide(axis="index").format(formats, escape="html"))

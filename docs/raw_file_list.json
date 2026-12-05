@@ -2,7 +2,7 @@
  "manifest_version": 1908,
  "manifest_generated_at": "2026-11-30T09:26:17.241340424Z",
  "source": "https://data.deadlock-api.com",
- "destination": "s3://bdcc-kpande-final-bsdsba2028/raw/match_player/",
+ "destination": "s3://<bucket>/raw/match_player/",
  "files": 162,
  "total_bytes": 60065150260,
  "total_rows": 38728525,

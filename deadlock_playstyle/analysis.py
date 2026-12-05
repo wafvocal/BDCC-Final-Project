@@ -57,14 +57,26 @@ def matches_per_day(match_days: pd.DataFrame, dense_share: float = 0.5
             "missing": sorted(set(every_date) - set(days["day"]))}
 
 
+def wilson_interval(wins: float, games: float, z: float = 1.96
+                    ) -> tuple[float, float]:
+    """Wilson score interval for a win share (Equation 4 of the report)."""
+    share = wins / games
+    center = (share + z * z / (2 * games)) / (1 + z * z / games)
+    half = (z / (1 + z * z / games)) * math.sqrt(
+        share * (1 - share) / games + z * z / (4 * games * games))
+    return center - half, center + half
+
+
 def side_balance(balance: pd.DataFrame) -> pd.DataFrame:
-    """Team 0 win rate with and without bans, and over all kept matches."""
+    """Team 0 win rate with and without bans, and over all kept matches.
+
+    All three rows use Wilson 95% intervals, as the pipeline does.
+    """
     games, wins = balance["games"].sum(), balance["wins"].sum()
-    rate = wins / games
-    half = 1.96 * math.sqrt(rate * (1 - rate) / games)
+    low, high = wilson_interval(wins, games)
     overall = pd.DataFrame([{"matches": "All", "games": games, "wins": wins,
-                             "win_rate": rate, "ci_low": rate - half,
-                             "ci_high": rate + half}])
+                             "win_rate": wins / games, "ci_low": low,
+                             "ci_high": high}])
     by_bans = balance.assign(matches=np.where(balance["with_bans"],
                                               "With bans", "Without bans"))
     return pd.concat([by_bans.drop(columns="with_bans"), overall],
@@ -117,6 +129,47 @@ def robustness_checks(sample: pd.DataFrame, hero_ids, k_of: pd.Series,
     return pd.DataFrame(rows), embeddings
 
 
+def hdbscan_profiles(embeddings: dict, names: dict) -> pd.DataFrame:
+    """Size and healing profile of each HDBSCAN cluster, per hero.
+
+    Healing is measured in standard deviations from the mean of the hero's
+    sample; cluster -1 is HDBSCAN noise.
+    """
+    healing = ["self_heal_per_min", "heal_others_per_min"]
+    rows = []
+    for hero_id, embedded in embeddings.items():
+        z = (embedded[healing] - embedded[healing].mean()) / embedded[
+            healing].std()
+        clusters = z.assign(cluster=embedded["hdbscan"]).groupby("cluster")
+        archetypes = embedded.groupby("hdbscan")["archetype"].nunique()
+        for cluster, means in clusters.mean().iterrows():
+            rows.append({
+                "hero": names.get(hero_id, hero_id), "cluster": int(cluster),
+                "share": (embedded["hdbscan"] == cluster).mean(),
+                "archetypes": int(archetypes[cluster]),
+                "self_heal_z": means["self_heal_per_min"],
+                "heal_others_z": means["heal_others_per_min"]})
+    return pd.DataFrame(rows)
+
+
+def two_style_profiles(named: pd.DataFrame) -> pd.DataFrame:
+    """Profiles of heroes whose only archetypes are a Laner and a Fighter.
+
+    One row per hero: each archetype's share of the hero's players and the
+    standardized features the report quotes.
+    """
+    share = named["players"] / named.groupby("hero_id")["players"].transform(
+        "sum")
+    styled = named.assign(share=share)
+    pairs = styled.groupby("hero_id")["style"].agg(lambda s: sorted(s))
+    heroes = pairs[pairs.map(lambda s: s == ["Fighter", "Laner"])].index
+    columns = ["share", "z_lane_share", "z_kill_participation"]
+    wide = (styled[styled["hero_id"].isin(heroes)]
+            .pivot(index="hero_id", columns="style", values=columns))
+    wide.columns = [f"{style} {value}" for value, style in wide.columns]
+    return wide.reset_index()
+
+
 # ------------------------------------------------------------ outcomes
 def _with_fight(rates: pd.DataFrame, named: pd.DataFrame) -> pd.DataFrame:
     """Join each archetype's win rate to its label and profile."""
@@ -142,7 +195,18 @@ def style_gaps(rates: pd.DataFrame, named: pd.DataFrame) -> pd.DataFrame:
             .reset_index())
 
 
-def lane_shares(lane_mix: pd.DataFrame, named: pd.DataFrame) -> pd.DataFrame:
+def largest_gaps(rates: pd.DataFrame, named: pd.DataFrame, names: dict,
+                 count: int = 2) -> pd.DataFrame:
+    """The archetypes with the largest negative and positive gaps."""
+    merged = rates.merge(named[["hero_id", "archetype", "label"]],
+                         on=["hero_id", "archetype"]).sort_values("gap")
+    extremes = pd.concat([merged.head(count), merged.tail(count)])
+    return extremes.assign(hero=extremes["hero_id"].map(names))[
+        ["hero", "label", "win_rate", "hero_win_rate", "gap"]]
+
+
+def start_lane_mix(lane_mix: pd.DataFrame, named: pd.DataFrame
+                   ) -> pd.DataFrame:
     """Share of each playstyle's players that start in each lane."""
     lanes = lane_mix.merge(named[["hero_id", "archetype", "style"]],
                            on=["hero_id", "archetype"])
@@ -315,6 +379,57 @@ def group_shares(values: pd.Series, label: str) -> pd.DataFrame:
     totals = values.groupby(values.index.map(feature_group)).sum()
     return ((totals / totals.sum()).rename(label).rename_axis("group")
             .reset_index().sort_values(label, ascending=False))
+
+
+def comparison_label(comparison: str) -> str:
+    """Turn "B_logistic vs A_logistic" into "B vs A (logistic regression)"."""
+    new, base = comparison.split(" vs ")
+    learner = {"logistic": "logistic regression",
+               "gbt": "boosted trees"}[new.split("_")[1]]
+    return f"{new.split('_')[0]} vs {base.split('_')[0]} ({learner})"
+
+
+def _feature_sets(columns) -> dict:
+    """The model columns of feature sets A to D (as in predict.MODELS)."""
+    base = ["rank_diff", "rank_mean"] + [
+        c for c in columns if c.startswith(("h_", "b_"))]
+    archetypes = [c for c in columns if c.startswith("a_")]
+    return {"A": base, "B": base + archetypes,
+            "C": base + ["souls_lead_6"],
+            "D": base + ["souls_lead_6"] + archetypes}
+
+
+def penalty_sensitivity(results, penalties=(0.001, 0.003, 0.01, 0.03, 0.1)
+                        ) -> pd.DataFrame:
+    """Test AUC of feature sets A to D over a range of L2 penalties.
+
+    Refits logistic regression with scikit-learn on the training sample the
+    pipeline saved and scores it on the saved test sample. With
+    standardized features and ``C = 1 / (penalty * n)``, scikit-learn's
+    objective matches Spark's mean log loss plus ``penalty / 2`` times the
+    squared coefficients, so ``penalty = 0.01`` approximates the pipeline.
+    """
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    train = report.load_parquet(results, "train_sample")
+    test = report.load_parquet(results, "test_sample")
+    sets = _feature_sets(train.columns)
+    rows = []
+    for penalty in penalties:
+        row = {"penalty": penalty}
+        for name, columns in sets.items():
+            model = make_pipeline(StandardScaler(), LogisticRegression(
+                C=1 / (penalty * len(train)), max_iter=2000))
+            model.fit(train[columns], train["label"])
+            row[name] = roc_auc_score(
+                test["label"], model.predict_proba(test[columns])[:, 1])
+        rows.append(row)
+    table = pd.DataFrame(rows)
+    return table.assign(b_minus_a=table["B"] - table["A"],
+                        d_minus_c=table["D"] - table["C"])
 
 
 def _stage_dir(model_dir: Path, kind: str) -> Path:

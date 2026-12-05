@@ -3,18 +3,24 @@
 #
 # Add it to the cluster as a step of type "Custom JAR":
 #   JAR location: s3://us-east-1.elasticmapreduce/libs/script-runner/script-runner.jar
-#   Arguments:    s3://bdcc-kpande-final-bsdsba2028/code/scripts/emr_step.sh STAGE
-# where STAGE is one of
+#   Arguments:    s3://BUCKET/code/scripts/emr_step.sh s3://BUCKET STAGE
+# where BUCKET is the project's S3 bucket and STAGE is one of
 #   copy      copy the raw match_player files from the Deadlock data lake to S3
 #   pipeline  run the Spark pipeline over the raw files in S3
 # Anything after "pipeline" is passed on to scripts/run_pipeline.py.
 #
-# The project code is read from s3://bdcc-kpande-final-bsdsba2028/code/,
+# The project code is read from s3://BUCKET/code/,
 # so upload the repo's deadlock_playstyle/, scripts/ and docs/ folders there
 # first (see the README).
 set -euo pipefail
 
-BUCKET="s3://bdcc-kpande-final-bsdsba2028"
+BUCKET="${1:-}"
+if [[ "$BUCKET" != s3://* ]]; then
+  echo "usage: emr_step.sh s3://BUCKET copy|pipeline [pipeline options]" >&2
+  exit 2
+fi
+BUCKET="${BUCKET%/}"
+shift
 
 # Fresh copy of the project code for this step
 CODE="$(mktemp -d /home/hadoop/code.XXXXXX)"
@@ -26,7 +32,7 @@ shift || true
 case "$STAGE" in
   copy)
     # Downloads run inside AWS, so this is much faster than from Jojie
-    python3 scripts/copy_to_s3.py --workers 8
+    python3 scripts/copy_to_s3.py --workers 8 --bucket "${BUCKET#s3://}"
     ;;
   pipeline)
     # pandas (and pyarrow, for speed) are only needed on the driver, for
@@ -45,7 +51,7 @@ case "$STAGE" in
       --hero-threads 6 "$@"
     ;;
   *)
-    echo "usage: emr_step.sh copy|pipeline [pipeline options]" >&2
+    echo "usage: emr_step.sh s3://BUCKET copy|pipeline [pipeline options]" >&2
     exit 2
     ;;
 esac

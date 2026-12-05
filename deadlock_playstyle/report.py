@@ -25,6 +25,9 @@ STYLE_COLORS = {"Fighter": RED, "Laner": BLUE, "Jungler": GREEN,
 # An archetype whose best style score is below this many standard
 # deviations is close to its hero's average player and is called "Typical"
 TYPICAL_BELOW = 0.25
+# Marker per playstyle, so the figures do not rely on color alone
+STYLE_MARKERS = {"Fighter": "o", "Laner": "s", "Jungler": "^",
+                 "Box runner": "D", "Healer": "P", "Typical": "X"}
 # Standardized features that describe each playstyle
 STYLE_AXES = {
     "Fighter": ["z_kill_participation", "z_player_damage_share"],
@@ -378,13 +381,19 @@ def gap_figure(rates, named, names, top=16):
             high = (row.ci_high - row.hero_win_rate) * 100
             color = STYLE_COLORS.get(row.style, GREY)
             ax.plot([low, high], [y + offset] * 2, color=color, lw=1.4)
-            ax.plot(row.gap * 100, y + offset, "o", color=color, ms=4)
+            ax.plot(row.gap * 100, y + offset,
+                    STYLE_MARKERS.get(row.style, "o"), color=color, ms=4)
+            if len(hero) > 2:  # number the points of multi-archetype heroes
+                ax.annotate(str(row.archetype), (high, y + offset),
+                            xytext=(3, -2), textcoords="offset points",
+                            fontsize=6, color=color)
     ax.axvline(0, color="#333333", lw=0.8)
     ax.set_yticks(range(len(heroes)))
     ax.set_yticklabels([names.get(h, h) for h in heroes])
     ax.set_xlabel("Archetype win rate minus hero win rate "
                   "(percentage points, 95% CI)")
-    handles = [plt.Line2D([], [], color=c, marker="o", lw=1.4, label=s)
+    handles = [plt.Line2D([], [], color=c, lw=1.4, label=s,
+                          marker=STYLE_MARKERS.get(s, "o"))
                for s, c in STYLE_COLORS.items()
                if s in set(merged["style"])]
     ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1),
