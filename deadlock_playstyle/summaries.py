@@ -102,3 +102,63 @@ def death_heroes(deaths: pd.DataFrame, named: pd.DataFrame,
     by_deaths = deaths.groupby("hero_id").size().sort_values(
         ascending=False).index
     return [h for h in by_deaths if h in with_fighters][:count]
+
+
+def k_choice(hero_summary: pd.DataFrame, k_table: pd.DataFrame
+             ) -> list[str]:
+    """How many heroes got each k, and how many had no stable k."""
+    counts = hero_summary["k"].value_counts().sort_index().to_dict()
+    no_stable = (~k_table.groupby("hero_id")["stable"].any()).sum()
+    return [f"Heroes per chosen k: {counts}",
+            f"Heroes with no stable k (k chosen by silhouette alone): "
+            f"{no_stable}"]
+
+
+def healers(named: pd.DataFrame, names: dict) -> list[str]:
+    """Each Healer archetype's share and healing, and the build tags."""
+    hero_players = named.groupby("hero_id")["players"].transform("sum")
+    lines = [f"Healer archetype of {names.get(row.hero_id, row.hero_id)}: "
+             f"{row.players / hero_players[row.Index]:.1%} of its players, "
+             f"team healing z = {row.z_heal_others_per_min:+.2f}"
+             for row in named[named["style"] == "Healer"].itertuples()]
+    lines.append(f"Archetypes with a build tag (spirit-minus-weapon tilt "
+                 f"beyond 0.5): {(named['build'] != 'mixed').sum()} of "
+                 f"{len(named)}")
+    return lines
+
+
+def gmm_agreement(hero_summary: pd.DataFrame) -> list[str]:
+    """Agreement of K-means and the Gaussian mixture across heroes."""
+    gmm = hero_summary["gmm_ari"].describe()
+    return [f"K-means vs GMM agreement across heroes: median ARI "
+            f"{gmm['50%']:.2f} (quartiles {gmm['25%']:.2f} to "
+            f"{gmm['75%']:.2f})"]
+
+
+def null_test(result: pd.DataFrame) -> list[str]:
+    """How many heroes' archetypes beat every cluster-free null draw."""
+    excess = result["silhouette"] - result["null_mean"]
+    return [f"Archetypes above every null draw (p = 0.05): "
+            f"{(result['p_value'] <= 0.05).sum()} of {len(result)} heroes; "
+            f"median excess {excess.median():+.3f}; null means "
+            f"{result['null_mean'].min():.3f} to "
+            f"{result['null_mean'].max():.3f}"]
+
+
+def fight_and_souls(rates: pd.DataFrame, named: pd.DataFrame) -> list[str]:
+    """Correlation of fight score and souls per minute."""
+    merged = rates.merge(named, on=["hero_id", "archetype"])
+    return [f"Correlation of fight score and souls per minute across "
+            f"archetypes: "
+            f"{merged['fight_score'].corr(merged['z_souls_per_min']):.2f}"]
+
+
+def test_balance(predictions: pd.DataFrame) -> list[str]:
+    """Share of test matches won by Team 1."""
+    return [f"Team 1 wins {1 - predictions['label'].mean():.1%} of the "
+            f"{len(predictions):,} test matches"]
+
+
+def run_log(log: dict) -> list[str]:
+    """Spark version and the pipeline's own log lines."""
+    return [f"Spark {log['spark_version']}", *log["log"]]

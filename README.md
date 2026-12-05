@@ -29,13 +29,13 @@ Clustering player archetypes and predicting match outcomes in *Deadlock*, with A
    4. cluster each hero's players with K-means, choosing k (2 to 6) by silhouette and half-sample stability, with a Gaussian mixture as a check (`archetypes.py`);
    5. compute win and pick rates per hero, archetype and rank tier with Wilson 95% intervals (`outcomes.py`);
    6. fit match-outcome models A to D (logistic regression and gradient-boosted trees) with and without archetypes (`predict.py`).
-3. **Report** (`main.ipynb`, on Jojie): reads the results from S3, adds bootstrap intervals, UMAP + HDBSCAN and SHAP, and draws every figure (`deadlock_playstyle/figures.py`).
+3. **Report** (`main.ipynb`, on Jojie): reads the results from S3, adds bootstrap intervals, UMAP + HDBSCAN and SHAP, and draws every figure and table (`deadlock_playstyle/figures.py`, `tables.py` and `summaries.py`).
 
 ## Layout
 
 ```text
 main.ipynb                  the technical report (run on Jojie; main.html is its export)
-deadlock_playstyle/         the pipeline package, one module per stage, plus the report modules (figures in figures.py)
+deadlock_playstyle/         the pipeline package, one module per stage, plus the report modules (figures, tables, summaries)
 scripts/run_pipeline.py     the Spark job (local mode on Jojie for tests, or on EMR)
 scripts/emr_step.sh         runs the copy or the pipeline as an EMR step
 scripts/copy_to_s3.py       copies the raw files from the data lake to S3

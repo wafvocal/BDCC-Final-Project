@@ -16,6 +16,7 @@ Modules used by the report notebook (pandas only, no Spark):
 - ``report``: loading results and naming archetypes
 - ``analysis``: the report's tables and statistical checks
 - ``figures``: every figure of the report
+- ``tables``: the report's tables, with readable columns and formats
 - ``summaries``: the short text summaries printed under the figures
 - ``style``: fonts, colors and layout shared by the figures
 """

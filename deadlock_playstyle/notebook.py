@@ -13,6 +13,7 @@ environment variables control:
 """
 import os
 import subprocess
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -103,3 +104,17 @@ def table(frame: pd.DataFrame, formats: dict | None = None) -> None:
                for column, fmt in (formats or {}).items()}
     # escape="html" keeps text such as array<struct<...>> visible
     display(frame.style.hide(axis="index").format(formats, escape="html"))
+
+
+def quiet() -> None:
+    """Hide library notices and widen text columns in displayed tables."""
+    warnings.filterwarnings("ignore", category=FutureWarning)
+    warnings.filterwarnings("ignore", category=UserWarning)
+    warnings.filterwarnings("ignore", message="IProgress not found")  # tqdm
+    pd.set_option("display.max_colwidth", 80)
+
+
+def say(lines) -> None:
+    """Print summary lines (see ``summaries``), one per line."""
+    for line in lines:
+        print(line)

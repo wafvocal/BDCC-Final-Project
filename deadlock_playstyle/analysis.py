@@ -485,6 +485,25 @@ def group_shares(values: pd.Series, label: str) -> pd.DataFrame:
             .reset_index().sort_values(label, ascending=False))
 
 
+# Pairs of models whose test AUC is compared with the bootstrap
+MODEL_COMPARISONS = [
+    ("B_logistic", "A_logistic"), ("D_logistic", "C_logistic"),
+    ("C_logistic", "A_logistic"), ("B_gbt", "A_gbt"), ("D_gbt", "C_gbt"),
+    ("C_gbt", "A_gbt")]
+
+
+def most_played(hero_summary: pd.DataFrame, count: int | None = None
+                ) -> list:
+    """Hero IDs from the most to the least played (optionally the top)."""
+    order = hero_summary.sort_values("rows", ascending=False)["hero_id"]
+    return order.tolist()[:count]
+
+
+def two_archetype_heroes(hero_ids, k_of: pd.Series, count: int = 2) -> list:
+    """The first ``count`` of ``hero_ids`` that have two archetypes."""
+    return [h for h in hero_ids if k_of[h] == 2][:count]
+
+
 def comparison_label(comparison: str) -> str:
     """Turn "B_logistic vs A_logistic" into "B vs A (logistic regression)"."""
     new, base = comparison.split(" vs ")
