@@ -1,12 +1,20 @@
-# Does Playstyle Win Games?
+# Fighting for Souls: Early-Game Playstyle Archetypes and Win Prediction in Ranked *Deadlock*
 
-Clustering player archetypes and predicting match outcomes in *Deadlock*, with Apache Spark on AWS EMR. BDCC final project.
+Clustering each hero's early-game playstyles and testing whether they predict ranked match results, with Apache Spark on Amazon EMR. BDCC final project.
 
-## Questions
+## Question
 
-1. Do distinct playstyle archetypes exist within each hero, and what do they look like?
-2. Do archetypes win at different rates, and does archetype predict the match result beyond hero and rank?
-3. Which features (hero, rank, team composition, or playstyle) best predict who wins?
+Within the same hero, does a player's early-game playstyle predict winning a ranked *Deadlock* match beyond hero choice, rank and the team's 6:00 soul lead? Three steps:
+
+1. Do distinct early-game archetypes exist within each hero, and what do they look like?
+2. Does each archetype win more or less often than its own hero's average player?
+3. Do archetypes improve a match-outcome model that already knows the heroes, bans, ranks and the 6:00 soul lead?
+
+## Findings
+
+- 42 of the 44 heroes split into a Laner and a Fighter archetype, but the split is a continuum rather than separate types (only marginally more distinct than cuts of cluster-free data).
+- Fighter archetypes win 3.8 percentage points more often than their hero's average player and Laners 2.2 points less, at every rank; the gap tracks early souls per minute (r = 0.98) more closely than fighting (r = 0.95).
+- Archetypes raise test AUC by 0.031 over heroes, bans and ranks, but by only 0.0008 once the 6:00 soul lead is known: playstyle's link to winning is largely shared with the early economy.
 
 ## Data
 
