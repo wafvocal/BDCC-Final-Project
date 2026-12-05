@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import report
+from . import config, report
 
 GROUP_PREFIXES = {"h": "Heroes", "b": "Bans", "a": "Archetypes"}
 
@@ -168,6 +168,68 @@ def two_style_profiles(named: pd.DataFrame) -> pd.DataFrame:
             .pivot(index="hero_id", columns="style", values=columns))
     wide.columns = [f"{style} {value}" for value, style in wide.columns]
     return wide.reset_index()
+
+
+def _copula_sample(x: np.ndarray, rng) -> np.ndarray:
+    """Draw data with the same marginals and rank correlations, no clusters.
+
+    A Gaussian copula: each feature keeps its exact distribution (skew,
+    zeros and all) and the features keep their correlation, but the joint
+    distribution has a single mode, so any clusters found in it are cuts.
+    """
+    from scipy.stats import norm, rankdata
+
+    n, p = x.shape
+    scores = norm.ppf(np.column_stack(
+        [(rankdata(x[:, j]) - 0.5) / n for j in range(p)]))
+    draws = rng.multivariate_normal(np.zeros(p),
+                                    np.corrcoef(scores, rowvar=False), n)
+    ranks = np.clip((norm.cdf(draws) * n).astype(int), 0, n - 1)
+    ordered = np.sort(x, axis=0)
+    return np.column_stack([ordered[ranks[:, j], j] for j in range(p)])
+
+
+def cluster_null_test(sample: pd.DataFrame, k_of: pd.Series, names: dict,
+                      draws: int = 19, seed: int = 42,
+                      silhouette_rows: int = 1500) -> pd.DataFrame:
+    """Are a hero's archetypes better separated than cuts of a continuum?
+
+    For each hero, the Euclidean silhouette of the pipeline's archetype
+    labels on the hero's sample is compared with the silhouette K-means
+    reaches, with the same k, on ``draws`` cluster-free copula samples
+    (``_copula_sample``). The p-value is the share of null silhouettes at
+    least as large as the observed one, counting the observed value.
+    """
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import silhouette_score
+
+    rng = np.random.default_rng(seed)
+
+    def standardize(a):
+        spread = a.std(axis=0)
+        return (a - a.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
+
+    def silhouette(data, labels):
+        return silhouette_score(data, labels, sample_size=silhouette_rows,
+                                random_state=seed)
+
+    rows = []
+    for hero_id, k in k_of.items():
+        hero = sample[sample["hero_id"] == hero_id].dropna(
+            subset=list(config.FEATURES))
+        x = hero[list(config.FEATURES)].to_numpy(dtype=float)
+        observed = silhouette(standardize(x), hero["archetype"])
+        null = []
+        for _ in range(draws):
+            fake = standardize(_copula_sample(x, rng))
+            labels = KMeans(k, n_init=2, random_state=seed).fit_predict(fake)
+            null.append(silhouette(fake, labels))
+        rows.append({"hero": names.get(hero_id, hero_id), "k": k,
+                     "silhouette": observed, "null_mean": np.mean(null),
+                     "null_max": np.max(null),
+                     "p_value": (1 + sum(v >= observed for v in null))
+                     / (draws + 1)})
+    return pd.DataFrame(rows)
 
 
 # ------------------------------------------------------------ outcomes
