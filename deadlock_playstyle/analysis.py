@@ -1,0 +1,389 @@
+"""Build the report's tables and run its single-machine statistical checks.
+
+Every function here takes the small result tables the Spark job saved and
+returns a new pandas object; nothing is changed in place. The functions
+keep the report notebook short: each table or check is one call.
+"""
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from . import report
+
+GROUP_PREFIXES = {"h": "Heroes", "b": "Bans", "a": "Archetypes"}
+
+
+# ------------------------------------------------------------ raw data
+def add_column_families(columns: pd.DataFrame) -> pd.DataFrame:
+    """Add each raw column's family (name prefix) and kind (array or not)."""
+    family = columns["column"].str.split(".").str[0].where(
+        columns["column"].str.contains(r"\."), "(scalar fields)")
+    kind = np.where(columns["type"].str.startswith(("array", "map")),
+                    "array/map", "scalar")
+    return columns.assign(family=family, kind=kind)
+
+
+def column_families(columns: pd.DataFrame) -> pd.DataFrame:
+    """Count columns, array columns and columns with nulls per family."""
+    return (columns.groupby("family")
+            .agg(columns=("column", "size"),
+                 arrays=("kind", lambda k: (k == "array/map").sum()),
+                 mean_length=("length", "mean"),
+                 with_nulls=("nulls", lambda n: (n > 0).sum()))
+            .reset_index().sort_values("columns", ascending=False))
+
+
+def matches_per_day(match_days: pd.DataFrame, dense_share: float = 0.5
+                    ) -> dict:
+    """Summarise kept matches per day.
+
+    Days with at least ``dense_share`` of the busiest day's matches count
+    as fully covered; the others are listed as thin, and dates in the range
+    without any match as missing.
+    """
+    days = (match_days.assign(day=pd.to_datetime(match_days["day"]).dt.date)
+            .sort_values("day"))
+    dense = days[days["count"] >= dense_share * days["count"].max()]
+    every_date = pd.date_range(days["day"].min(), days["day"].max()).date
+    return {"days": len(days), "first": days["day"].min(),
+            "last": days["day"].max(), "dense_days": len(dense),
+            "dense_from": dense["day"].min(), "dense_to": dense["day"].max(),
+            "dense_min": dense["count"].min(),
+            "dense_max": dense["count"].max(),
+            "dense_median": dense["count"].median(),
+            "thin": days.loc[~days.index.isin(dense.index)],
+            "missing": sorted(set(every_date) - set(days["day"]))}
+
+
+def side_balance(balance: pd.DataFrame) -> pd.DataFrame:
+    """Team 0 win rate with and without bans, and over all kept matches."""
+    games, wins = balance["games"].sum(), balance["wins"].sum()
+    rate = wins / games
+    half = 1.96 * math.sqrt(rate * (1 - rate) / games)
+    overall = pd.DataFrame([{"matches": "All", "games": games, "wins": wins,
+                             "win_rate": rate, "ci_low": rate - half,
+                             "ci_high": rate + half}])
+    by_bans = balance.assign(matches=np.where(balance["with_bans"],
+                                              "With bans", "Without bans"))
+    return pd.concat([by_bans.drop(columns="with_bans"), overall],
+                     ignore_index=True)[list(overall.columns)]
+
+
+# ---------------------------------------------------------- archetypes
+def k_summary(k_table: pd.DataFrame) -> pd.DataFrame:
+    """Median silhouette and stability, and share of stable heroes, per k."""
+    return (k_table.groupby("k")
+            .agg(silhouette=("silhouette", "median"),
+                 stability=("stability", "median"),
+                 stable_share=("stable", "mean"))
+            .reset_index())
+
+
+def style_summary(named: pd.DataFrame) -> pd.DataFrame:
+    """How often each playstyle label occurs and how large it is."""
+    share = named["players"] / named.groupby("hero_id")["players"].transform(
+        "sum")
+    return (named.assign(share=share)
+            .groupby("style")
+            .agg(archetypes=("archetype", "size"),
+                 heroes=("hero_id", "nunique"),
+                 mean_share=("share", "mean"),
+                 fight_score=("fight_score", "mean"))
+            .reset_index().sort_values("archetypes", ascending=False))
+
+
+def robustness_checks(sample: pd.DataFrame, hero_ids, k_of: pd.Series,
+                      names: dict) -> tuple[pd.DataFrame, dict]:
+    """Compare K-means with HDBSCAN on UMAP and with GMM, per hero.
+
+    Returns one row per hero and the UMAP embeddings, keyed by hero ID.
+    """
+    rows, embeddings = [], {}
+    for hero_id in hero_ids:
+        embedded = report.umap_hdbscan(sample, hero_id)
+        embeddings[hero_id] = embedded
+        clustered = embedded[embedded["hdbscan"] >= 0]
+        rows.append({
+            "hero": names.get(hero_id, hero_id), "k": k_of[hero_id],
+            "sample": len(embedded),
+            "hdbscan_clusters": clustered["hdbscan"].nunique(),
+            "noise_share": (embedded["hdbscan"] < 0).mean(),
+            "ari_kmeans_hdbscan": report.adjusted_rand(
+                clustered["archetype"], clustered["hdbscan"]),
+            "ari_kmeans_gmm": report.adjusted_rand(
+                embedded["archetype"], embedded["gmm"].fillna(-1))})
+    return pd.DataFrame(rows), embeddings
+
+
+# ------------------------------------------------------------ outcomes
+def _with_fight(rates: pd.DataFrame, named: pd.DataFrame) -> pd.DataFrame:
+    """Join each archetype's win rate to its label and profile."""
+    columns = ["hero_id", "archetype", "style", "fight_score",
+               "z_souls_per_min", "z_early_deaths"]
+    return rates.merge(named[columns], on=["hero_id", "archetype"])
+
+
+def mark_significant(rates: pd.DataFrame) -> pd.DataFrame:
+    """Flag archetypes whose Wilson interval excludes the hero's rate."""
+    return rates.assign(significant=(rates["ci_low"] > rates["hero_win_rate"])
+                        | (rates["ci_high"] < rates["hero_win_rate"]))
+
+
+def style_gaps(rates: pd.DataFrame, named: pd.DataFrame) -> pd.DataFrame:
+    """Games-weighted mean win-rate gap of each playstyle label."""
+    merged = _with_fight(rates, named)
+    return (merged.groupby("style")
+            .apply(lambda g: pd.Series({
+                "archetypes": len(g), "players": g["games"].sum(),
+                "weighted_gap": np.average(g["gap"], weights=g["games"])}),
+                include_groups=False)
+            .reset_index())
+
+
+def lane_shares(lane_mix: pd.DataFrame, named: pd.DataFrame) -> pd.DataFrame:
+    """Share of each playstyle's players that start in each lane."""
+    lanes = lane_mix.merge(named[["hero_id", "archetype", "style"]],
+                           on=["hero_id", "archetype"])
+    counts = (lanes.groupby(["style", "assigned_lane"])["count"].sum()
+              .unstack(fill_value=0))
+    shares = counts.div(counts.sum(axis=1), axis=0)
+    shares.columns = [f"Lane {c}" for c in shares.columns]
+    return shares.reset_index()
+
+
+def tier_table(tier_summary: pd.DataFrame, ranks: dict) -> pd.DataFrame:
+    """Gaps (pp) and games of the most aggressive and passive archetypes."""
+    wide = tier_summary.pivot(index="tier", columns="kind",
+                              values=["gap", "games"])
+    wide.columns = [f"{kind}: {'gap' if value == 'gap' else 'games'}"
+                    for value, kind in wide.columns]
+    gaps = [c for c in wide.columns if c.endswith("gap")]
+    wide[gaps] = wide[gaps] * 100
+    rank = wide.index.map(lambda t: ranks.get(t, t))
+    return wide.reset_index().assign(tier=rank).rename(
+        columns={"tier": "Rank"})
+
+
+def _normal_two_sided(z: np.ndarray) -> np.ndarray:
+    """Two-sided p-value of a standard normal statistic."""
+    return np.array([math.erfc(abs(v) / math.sqrt(2)) for v in z])
+
+
+def holm(p_values: np.ndarray) -> np.ndarray:
+    """Holm (1979) step-down adjustment of a family of p-values."""
+    p_values = np.asarray(p_values, dtype=float)
+    order = np.argsort(p_values)
+    m = len(p_values)
+    stepped = np.maximum.accumulate((m - np.arange(m)) * p_values[order])
+    adjusted = np.empty(m)
+    adjusted[order] = np.minimum(stepped, 1.0)
+    return adjusted
+
+
+def archetype_tests(rates: pd.DataFrame, alpha: float = 0.05
+                    ) -> pd.DataFrame:
+    """Test each archetype's win rate against the rest of its hero.
+
+    A pooled two-proportion z-test compares the archetype with the other
+    players of the same hero, which (unlike the archetype-vs-hero check)
+    keeps the two groups disjoint. The p-values are Holm-adjusted across
+    all archetypes.
+    """
+    hero = rates.groupby("hero_id")[["games", "wins"]].transform("sum")
+    rest_games = hero["games"] - rates["games"]
+    rest_rate = (hero["wins"] - rates["wins"]) / rest_games
+    pooled = hero["wins"] / hero["games"]
+    se = np.sqrt(pooled * (1 - pooled)
+                 * (1 / rates["games"] + 1 / rest_games))
+    z = (rates["win_rate"] - rest_rate) / se
+    p = _normal_two_sided(z.to_numpy())
+    testable = np.isfinite(p)  # a hero with one archetype has no "rest"
+    p_holm = np.full(len(p), np.nan)
+    p_holm[testable] = holm(p[testable])
+    return rates.assign(rest_win_rate=rest_rate,
+                        difference=rates["win_rate"] - rest_rate, z=z,
+                        p_value=p, p_holm=p_holm,
+                        significant_holm=p_holm < alpha)
+
+
+def tests_by_style(tests: pd.DataFrame, named: pd.DataFrame
+                   ) -> pd.DataFrame:
+    """Count Holm-significant archetypes, and their sign, per playstyle."""
+    merged = tests.merge(named[["hero_id", "archetype", "style"]],
+                         on=["hero_id", "archetype"])
+    significant = merged["significant_holm"]
+    return (merged.assign(
+                above=significant & (merged["difference"] > 0),
+                below=significant & (merged["difference"] < 0))
+            .groupby("style")
+            .agg(archetypes=("archetype", "size"),
+                 significant=("significant_holm", "sum"),
+                 above=("above", "sum"), below=("below", "sum"))
+            .reset_index().sort_values("archetypes", ascending=False))
+
+
+def binomial_sign_test(successes: int, trials: int) -> float:
+    """Exact two-sided sign test p-value (success probability 1/2)."""
+    tail = min(successes, trials - successes)
+    p = sum(math.comb(trials, k) for k in range(tail + 1)) / 2 ** trials
+    return min(1.0, 2 * p)
+
+
+def aggressive_sign_test(rates: pd.DataFrame, named: pd.DataFrame) -> dict:
+    """Does each hero's most aggressive archetype beat its hero's rate?"""
+    merged = _with_fight(rates, named)
+    top = merged.loc[merged.groupby("hero_id")["fight_score"].idxmax()]
+    top = top[top["gap"] != 0]  # the sign test drops exact ties
+    above = int((top["gap"] > 0).sum())
+    return {"heroes": len(top), "above": above,
+            "p_value": binomial_sign_test(above, len(top))}
+
+
+def _weighted_corr(x: pd.Series, y: pd.Series, w: pd.Series) -> float:
+    """Pearson correlation with observation weights."""
+    cov = np.cov(x, y, aweights=w)
+    return cov[0, 1] / np.sqrt(cov[0, 0] * cov[1, 1])
+
+
+def gap_correlations(rates: pd.DataFrame, named: pd.DataFrame
+                     ) -> pd.DataFrame:
+    """Correlate each archetype's gap with its fight, soul and death z."""
+    merged = _with_fight(rates, named)
+    rows = []
+    for column, label in [("fight_score", "Fight score"),
+                          ("z_souls_per_min", "Souls per minute (z)"),
+                          ("z_early_deaths", "Early deaths (z)")]:
+        rows.append({
+            "profile": label,
+            "r": merged[column].corr(merged["gap"]),
+            "r_weighted": _weighted_corr(merged[column], merged["gap"],
+                                         merged["games"])})
+    return pd.DataFrame(rows)
+
+
+def _wls(design: np.ndarray, y: np.ndarray, w: np.ndarray
+         ) -> tuple[np.ndarray, np.ndarray, float]:
+    """Weighted least squares: coefficients, standard errors and R^2."""
+    root = np.sqrt(w)
+    xw, yw = design * root[:, None], y * root
+    coef, *_ = np.linalg.lstsq(xw, yw, rcond=None)
+    resid = yw - xw @ coef
+    dof = len(y) - design.shape[1]
+    cov = (resid @ resid / dof) * np.linalg.inv(xw.T @ xw)
+    mean = np.average(y, weights=w)
+    r2 = 1 - (resid @ resid) / np.sum(w * (y - mean) ** 2)
+    return coef, np.sqrt(np.diag(cov)), r2
+
+
+def gap_regression(rates: pd.DataFrame, named: pd.DataFrame
+                   ) -> pd.DataFrame:
+    """Regress the gap (pp) on fight score, soul rate, or both.
+
+    Weighted by games. The archetypes of one hero are not independent
+    (their weighted gaps sum to zero), so the standard errors are a guide,
+    not an exact test.
+    """
+    merged = _with_fight(rates, named)
+    y = merged["gap"].to_numpy() * 100
+    w = merged["games"].to_numpy(dtype=float)
+    specs = {"Fight score only": ["fight_score"],
+             "Souls per minute only": ["z_souls_per_min"],
+             "Both": ["fight_score", "z_souls_per_min"]}
+    rows = []
+    for model, terms in specs.items():
+        design = np.column_stack([np.ones(len(y))]
+                                 + [merged[t].to_numpy() for t in terms])
+        coef, se, r2 = _wls(design, y, w)
+        for term, b, s in zip(["intercept"] + terms, coef, se):
+            rows.append({"model": model, "term": term, "coef": b, "se": s,
+                         "t": b / s, "r2": r2})
+    return pd.DataFrame(rows)
+
+
+# -------------------------------------------------------------- models
+def feature_group(name: str) -> str:
+    """Map a model column name to its feature group."""
+    if name.startswith("rank"):
+        return "Rank"
+    return GROUP_PREFIXES.get(name.split("_")[0], "Soul lead")
+
+
+def group_shares(values: pd.Series, label: str) -> pd.DataFrame:
+    """Sum feature values (indexed by column name) into group shares."""
+    totals = values.groupby(values.index.map(feature_group)).sum()
+    return ((totals / totals.sum()).rename(label).rename_axis("group")
+            .reset_index().sort_values(label, ascending=False))
+
+
+def _stage_dir(model_dir: Path, kind: str) -> Path:
+    """Folder of the saved pipeline stage whose name contains ``kind``."""
+    return next(p for p in (model_dir / "stages").iterdir() if kind in p.name)
+
+
+def load_spark_gbt(model_dir) -> tuple[list[str], dict]:
+    """Read a saved Spark GBT pipeline into SHAP's tree format, without Spark.
+
+    Spark saves each tree as Parquet rows (one per node) and each tree's
+    weight separately. SHAP's TreeExplainer accepts the same trees as
+    arrays: a node goes left when ``x[feature] <= threshold``, as in
+    Spark's continuous splits. Leaf values are scaled by the tree weight,
+    so the explained output is Spark's raw margin; the predicted
+    probability of a Team 0 win is ``1 / (1 + exp(-2 * margin))``.
+    Returns the model's input columns and the SHAP model dictionary.
+    """
+    import json
+
+    import pyarrow.parquet as pq
+
+    model_dir = Path(model_dir)
+    assembler = _stage_dir(model_dir, "VectorAssembler") / "metadata"
+    meta = json.loads(next(assembler.glob("part-*")).read_text())
+    columns = meta["paramMap"]["inputCols"]
+    booster = _stage_dir(model_dir, "GBT")
+    weights = (pq.read_table(booster / "treesMetadata").to_pandas()
+               .set_index("_1")["_3"])
+    nodes = pq.read_table(booster / "data").to_pandas()
+    trees = []
+    for tree_id, group in nodes.groupby("treeID"):
+        data = pd.DataFrame(list(group["nodeData"])).sort_values("id")
+        position = {node: i for i, node in enumerate(data["id"])}
+        left = [position.get(c, -1) for c in data["leftChild"]]
+        right = [position.get(c, -1) for c in data["rightChild"]]
+        splits = pd.DataFrame(list(data["split"]))
+        if (splits["numCategories"] > 0).any():
+            raise ValueError("categorical splits are not supported")
+        leaf = np.array(left) < 0
+        trees.append({
+            "children_left": np.array(left),
+            "children_right": np.array(right),
+            "children_default": np.array(left),
+            "features": np.where(leaf, -1, splits["featureIndex"]),
+            "thresholds": np.array([t[0] if len(t) else 0.0 for t in
+                                    splits["leftCategoriesOrThreshold"]]),
+            "values": (data["prediction"].to_numpy()
+                       * weights[tree_id]).reshape(-1, 1),
+            "node_sample_weight": data["rawCount"].to_numpy(dtype=float)})
+    return columns, {"trees": trees, "base_offset": 0.0,
+                     "tree_output": "raw_value"}
+
+
+def shap_summary(results, names: dict, rows: int = 5000):
+    """SHAP values of the full boosted-tree model on test matches.
+
+    The saved Spark model is read directly from its files, so neither Spark
+    nor Java is needed. Returns the summary figure and the group shares.
+    """
+    import matplotlib.pyplot as plt
+    import shap
+
+    columns, model = load_spark_gbt(Path(results) / "models" / "gbt_full")
+    test = report.load_parquet(results, "test_sample")
+    x_test = test[columns].to_numpy(dtype=float)[:rows]
+    values = shap.TreeExplainer(model).shap_values(x_test)
+    mean_abs = pd.Series(np.abs(values).mean(axis=0), index=columns)
+    shap.summary_plot(values, x_test, max_display=12, show=False,
+                      feature_names=[report.readable_feature(f, names)
+                                     for f in columns], plot_size=(8, 5))
+    return plt.gcf(), group_shares(mean_abs, "share")

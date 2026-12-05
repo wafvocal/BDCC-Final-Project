@@ -9,4 +9,10 @@ Modules, in the order the pipeline runs them:
 - ``archetypes``: per-hero K-means archetypes with GMM checks
 - ``outcomes``: win and pick rates per archetype with confidence intervals
 - ``predict``: match-outcome models with and without archetypes
+
+Modules used by the report notebook (pandas only, no Spark):
+
+- ``notebook``: where the results live, and table and figure display
+- ``report``: loading results, naming archetypes and drawing figures
+- ``analysis``: the report's tables and statistical checks
 """

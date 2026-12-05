@@ -387,8 +387,35 @@ def gap_figure(rates, named, names, top=16):
     handles = [plt.Line2D([], [], color=c, marker="o", lw=1.4, label=s)
                for s, c in STYLE_COLORS.items()
                if s in set(merged["style"])]
-    ax.legend(handles=handles, loc="lower right", fontsize=8)
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1),
+              fontsize=8, title="Playstyle", title_fontsize=8)
     ax.grid(axis="y", visible=False)
+    fig.tight_layout()
+    return fig
+
+
+def umap_figure(embeddings, hero_ids, names):
+    """Colour each hero's UMAP map by K-means archetype and HDBSCAN cluster.
+
+    HDBSCAN noise points (label -1) are drawn in light grey.
+    """
+    fig, axes = plt.subplots(len(hero_ids), 2,
+                             figsize=(10, 4 * len(hero_ids)), squeeze=False)
+    for row, hero_id in enumerate(hero_ids):
+        embedded = embeddings[hero_id]
+        for ax, column, title in [(axes[row, 0], "archetype",
+                                   "K-means archetype"),
+                                  (axes[row, 1], "hdbscan",
+                                   "HDBSCAN cluster")]:
+            noise = embedded[column] < 0
+            ax.scatter(embedded.loc[noise, "umap_x"],
+                       embedded.loc[noise, "umap_y"], s=2, color="#dddddd")
+            ax.scatter(embedded.loc[~noise, "umap_x"],
+                       embedded.loc[~noise, "umap_y"], s=3,
+                       c=embedded.loc[~noise, column], cmap="tab10")
+            ax.set_title(f"{names.get(hero_id, hero_id)}: {title}")
+            ax.set_xticks([])
+            ax.set_yticks([])
     fig.tight_layout()
     return fig
 
@@ -435,6 +462,8 @@ def tier_figure(tier_rates, named, ranks):
                .agg(weighted=("weighted", "sum"), games=("games", "sum"))
                .reset_index())
     summary["gap"] = summary["weighted"] / summary["games"]
+    # Conservative binomial standard error (p = 0.5), ignoring the
+    # uncertainty of the hero's own tier rate
     summary["se"] = np.sqrt(0.25 / summary["games"])
     fig, ax = plt.subplots(figsize=(8, 3.8))
     for (kind, group), color in zip(summary.groupby("kind"), [RED, BLUE]):

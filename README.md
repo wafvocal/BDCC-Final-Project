@@ -58,7 +58,7 @@ docs/screenshots/           the S3 listing and EMR Instances-tab screenshots
 3. Add *Custom JAR* steps with JAR `command-runner.jar` and arguments
    `bash -c "aws s3 cp s3://bdcc-kpande-final-bsdsba2028/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh copy"`
    (skips files already in S3), then the same with `pipeline` instead of `copy`. Step logs go to `s3://aws-logs-<account-id>-us-east-1/elasticmapreduce/<cluster-id>/steps/`.
-4. Open `main.ipynb` on Jojie and run all cells; the first cell copies `results/full` and, if missing, the asset lists from S3 into `data/`.
+4. Install the packages in `requirements.txt` (`pip install -r requirements.txt`; the notebook needs no Spark or Java), then open `main.ipynb` on Jojie and run all cells. The notebook reads the results from `data/results/full` and the asset lists from `data/assets` (both ignored by git), or from the folders named by `REPORT_RESULTS` and `REPORT_ASSETS`. If they are missing, it copies them from the bucket named by `REPORT_BUCKET` (for example `REPORT_BUCKET=s3://bdcc-kpande-final-bsdsba2028`, set before starting Jupyter or with `%env` in a cell above the setup cell), or copy them once in a terminal: `aws s3 sync s3://bdcc-kpande-final-bsdsba2028/results/full data/results/full --exclude "assignments/*"` and `aws s3 sync s3://bdcc-kpande-final-bsdsba2028/assets data/assets`. The bucket name is kept out of the notebook for anonymity.
 
 Groupmates: the bucket lets your own AWS account read `results/`, `code/` and `assets/`. Run `aws configure` with your own keys on Jojie once, then step 4 works as is.
 
