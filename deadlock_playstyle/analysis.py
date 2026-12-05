@@ -6,6 +6,7 @@ keep the report notebook short: each table or check is one call.
 """
 import math
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -279,6 +280,47 @@ def start_lane_mix(lane_mix: pd.DataFrame, named: pd.DataFrame
     return shares.reset_index()
 
 
+def tier_summary(tier_rates: pd.DataFrame, named: pd.DataFrame
+                 ) -> pd.DataFrame:
+    """Gap of each hero's most and least aggressive archetype, by rank.
+
+    The gap compares an archetype with its hero in the same rank tier and is
+    averaged over heroes weighted by games. The standard error is the
+    conservative binomial one (p = 0.5) and ignores the uncertainty of the
+    hero's own tier rate.
+    """
+    totals = tier_rates.groupby(["tier", "hero_id"])[["wins", "games"]].sum()
+    hero_rate = (totals["wins"] / totals["games"]).rename("hero_tier_rate")
+    rates = tier_rates.join(hero_rate, on=["tier", "hero_id"])
+    rates = rates.assign(gap=rates["win_rate"] - rates["hero_tier_rate"])
+    by_hero = named.groupby("hero_id")["fight_score"]
+    marked = rates.merge(pd.concat([
+        named.loc[by_hero.idxmax(), ["hero_id", "archetype"]]
+        .assign(kind="Most aggressive"),
+        named.loc[by_hero.idxmin(), ["hero_id", "archetype"]]
+        .assign(kind="Most passive")]), on=["hero_id", "archetype"])
+    summary = (marked.assign(weighted=marked["gap"] * marked["games"])
+               .groupby(["kind", "tier"])
+               .agg(weighted=("weighted", "sum"), games=("games", "sum"))
+               .reset_index())
+    return summary.assign(gap=summary["weighted"] / summary["games"],
+                          se=np.sqrt(0.25 / summary["games"]))
+
+
+def fight_gap_fit(rates: pd.DataFrame, named: pd.DataFrame
+                  ) -> tuple[float, float]:
+    """Slope and intercept of win-rate gap (points) on fight score.
+
+    Archetypes are weighted by the square root of their games.
+    """
+    merged = rates.merge(named[["hero_id", "archetype", "fight_score"]],
+                         on=["hero_id", "archetype"])
+    slope, intercept = np.polyfit(merged["fight_score"],
+                                  merged["gap"] * 100, 1,
+                                  w=np.sqrt(merged["games"]))
+    return float(slope), float(intercept)
+
+
 def tier_table(tier_summary: pd.DataFrame, ranks: dict) -> pd.DataFrame:
     """Gaps (pp) and games of the most aggressive and passive archetypes."""
     wide = tier_summary.pivot(index="tier", columns="kind",
@@ -546,13 +588,21 @@ def load_spark_gbt(model_dir) -> tuple[list[str], dict]:
                      "tree_output": "raw_value"}
 
 
-def shap_summary(results, names: dict, rows: int = 5000):
+class ShapResult(NamedTuple):
+    """SHAP values of the test rows, with the inputs needed to plot them."""
+    values: np.ndarray
+    data: np.ndarray
+    labels: list
+    shares: pd.DataFrame
+
+
+def shap_summary(results, names: dict, rows: int = 5000) -> ShapResult:
     """SHAP values of the full boosted-tree model on test matches.
 
     The saved Spark model is read directly from its files, so neither Spark
-    nor Java is needed. Returns the summary figure and the group shares.
+    nor Java is needed. ``shares`` sums the mean absolute SHAP value of each
+    feature group.
     """
-    import matplotlib.pyplot as plt
     import shap
 
     columns, model = load_spark_gbt(Path(results) / "models" / "gbt_full")
@@ -560,7 +610,6 @@ def shap_summary(results, names: dict, rows: int = 5000):
     x_test = test[columns].to_numpy(dtype=float)[:rows]
     values = shap.TreeExplainer(model).shap_values(x_test)
     mean_abs = pd.Series(np.abs(values).mean(axis=0), index=columns)
-    shap.summary_plot(values, x_test, max_display=12, show=False,
-                      feature_names=[report.readable_feature(f, names)
-                                     for f in columns], plot_size=(8, 5))
-    return plt.gcf(), group_shares(mean_abs, "share")
+    return ShapResult(values, x_test,
+                      [report.readable_feature(f, names) for f in columns],
+                      group_shares(mean_abs, "share"))

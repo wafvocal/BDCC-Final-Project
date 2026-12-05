@@ -13,6 +13,9 @@ Modules, in the order the pipeline runs them:
 Modules used by the report notebook (pandas only, no Spark):
 
 - ``notebook``: where the results live, and table and figure display
-- ``report``: loading results, naming archetypes and drawing figures
+- ``report``: loading results and naming archetypes
 - ``analysis``: the report's tables and statistical checks
+- ``figures``: every figure of the report
+- ``summaries``: the short text summaries printed under the figures
+- ``style``: fonts, colors and layout shared by the figures
 """
