@@ -311,7 +311,8 @@ def fight_gap_fit(rates: pd.DataFrame, named: pd.DataFrame
                   ) -> tuple[float, float]:
     """Slope and intercept of win-rate gap (points) on fight score.
 
-    Archetypes are weighted by the square root of their games.
+    Archetypes are weighted by their games (numpy.polyfit squares the
+    square-root weights passed to it).
     """
     merged = rates.merge(named[["hero_id", "archetype", "fight_score"]],
                          on=["hero_id", "archetype"])

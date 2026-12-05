@@ -239,9 +239,11 @@ def radar_figure(named, hero_ids, names, clip=1.5):
             dash = ["-", (0, (4, 2)), (0, (1, 1.5))][repeat % 3]
             seen[row.style] = repeat + 1
             share = row.players / hero["players"].sum()
+            # One decimal for groups under 1%, so none reads as 0%
+            share_text = f"{share:.0%}" if share >= 0.01 else f"{share:.1%}"
             line, = ax.plot(closed, np.append(values, values[0]),
                             color=color, lw=1.5, ls=dash,
-                            label=f"{row.archetype} {row.style} {share:.0%}")
+                            label=f"{row.archetype} {row.style} {share_text}")
             ax.fill(closed, np.append(values, values[0]), color=color,
                     alpha=0.07)
             handles.append(line)
@@ -412,7 +414,8 @@ def fight_gap_figure(rates, named):
     ax.set_ylabel("Win-rate gap to hero (points)")
     value_grid(ax, "y")
     top_legend(ax, style_handles(merged["style"]))
-    note(ax, 1.0, 1.035, "Area: games played", transform=ax.transAxes,
+    note(ax, 1.0, 1.035, "Area: games (square-root scale)",
+         transform=ax.transAxes,
          ha="right", va="bottom", fontsize=7.5)
     title(ax, "Fight score and win-rate gap of every archetype", pad=26)
     fig.tight_layout()
@@ -564,7 +567,7 @@ def model_figure(metrics):
     logistic = table["logistic"].to_numpy()
     for i, base in [(1, 0), (3, 2)]:
         gain = logistic[i] - logistic[base]
-        note(ax, 1.01, y[i], f"+{gain:.3f} over {models[base].split(':')[0]}",
+        note(ax, 1.01, y[i], f"+{gain:.4f} over {models[base].split(':')[0]}",
              transform=ax.get_yaxis_transform(), va="center")
     ax.set_yticks(y, models)
     ax.invert_yaxis()
