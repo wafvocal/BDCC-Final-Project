@@ -101,6 +101,10 @@ def parse_args():
                              "memory)")
     parser.add_argument("--permute", action="store_true",
                         help="grouped permutation importance (B and D)")
+    parser.add_argument("--models-only", action="store_true",
+                        help="rebuild the features, reuse the archetype "
+                        "assignments already in --output, and run only "
+                        "the outcome models (resume after a failed run)")
     parser.add_argument("--skip-pooled", action="store_true",
                         help="skip the shared (pooled) archetypes")
     parser.add_argument("--pooled-k-max", type=int, default=8)
@@ -201,6 +205,22 @@ def archetype_stage(spark, kept, args):
      .parquet(f"{args.output}/cluster_sample"))
     return kept.join(assignments, ["match_id", "player_slot", "hero_id"],
                      "left").persist(StorageLevel.MEMORY_AND_DISK)
+
+
+def saved_labels(spark, kept, args):
+    """Join the archetypes a previous run saved in ``--output`` to ``kept``.
+
+    Returns the labeled players and the shared (pooled) assignments, or
+    None for the latter if they were skipped or are missing.
+    """
+    assignments = spark.read.parquet(f"{args.output}/assignments")
+    labeled = kept.join(assignments, ["match_id", "player_slot", "hero_id"],
+                        "left").persist(StorageLevel.MEMORY_AND_DISK)
+    shared = None
+    if not args.skip_pooled:
+        shared = spark.read.parquet(f"{args.output}/pooled_assignments")
+    log("reused saved archetype assignments")
+    return labeled, shared
 
 
 def save_booster(booster, path):
@@ -369,27 +389,33 @@ def main():
     # partitions, so read every Parquet file below the input recursively
     raw = (spark.read.option("recursiveFileLookup", "true")
            .parquet(args.input))
-    profile_stage(spark, raw, args)
-    kept = prepare_stage(spark, raw, args)
-    describe_stage(spark, kept, args)
-    labeled = archetype_stage(spark, kept, args)
-    outcome_stage(spark, labeled, args)
-    if not args.skip_pooled:
-        shared = pooled_stage(spark, labeled, args)
-    death_stage(labeled, args)
+    if args.models_only:
+        kept = prepare_stage(spark, raw, args)
+        labeled, shared = saved_labels(spark, kept, args)
+    else:
+        profile_stage(spark, raw, args)
+        kept = prepare_stage(spark, raw, args)
+        describe_stage(spark, kept, args)
+        labeled = archetype_stage(spark, kept, args)
+        outcome_stage(spark, labeled, args)
+        if not args.skip_pooled:
+            shared = pooled_stage(spark, labeled, args)
+        death_stage(labeled, args)
     # Outcome models use ranked matches only (rank is a control)
     # Model E (team shared-archetype mix) needs the shared labels
     model_input = ranked_only(labeled)
-    if not args.skip_pooled:
+    if not args.skip_pooled and shared is not None:
         model_input = model_input.join(
             shared.select("match_id", "player_slot", "hero_id",
                           F.col("shared_archetype").cast("string")),
             ["match_id", "player_slot", "hero_id"], "left")
     predict_stage(spark, model_input, args)
     log("done")
+    # A resumed run keeps the first run's log and adds its own
+    log_name = "run_log_models" if args.models_only else "run_log"
     save_json(spark, {"log": LOG, "args": vars(args),
                       "spark_version": spark.version},
-              f"{args.output}/run_log")
+              f"{args.output}/{log_name}")
     spark.stop()
 
 

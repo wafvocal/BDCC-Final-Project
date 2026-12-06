@@ -7,6 +7,7 @@ used for every model, so the AUC differences show what each feature group
 adds.
 """
 import re
+import gc
 import time
 
 import numpy as np
@@ -526,6 +527,8 @@ def evaluate_models(table, gbt_iterations=40, log=print, tune=False,
                 key = ("coefficients" if learner_name == "logistic"
                        else "importances")
                 result[key] = out["weights"]
+            del out
+            gc.collect()  # free this model's matrices before the next one
     result["metrics"] = pd.DataFrame(result["metrics"])
     result["predictions"] = predictions.reset_index()
     result["predictions_long"] = result["predictions"].melt(
