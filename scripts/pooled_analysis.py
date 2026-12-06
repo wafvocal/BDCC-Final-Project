@@ -49,7 +49,8 @@ SHARES = ["lane_share", "jungle_share", "breakable_share",
           "player_damage_share", "weapon_spend_share", "spirit_spend_share"]
 LOGS = ["souls_per_min", "kill_participation", "early_deaths", "first_buy_s",
         "heal_others_per_min", "self_heal_per_min"]
-TIME_COLUMNS = ["match_day", "start_time"]
+# match_id is the fallback: ids grow with time, so it orders matches in time
+TIME_COLUMNS = ["match_day", "start_time", "match_id"]
 T0 = time.time()
 
 
@@ -286,8 +287,9 @@ def time_stability(Z, frame, best_k, seed):
     col = next((c for c in TIME_COLUMNS if c in frame.columns), None)
     if col is None:
         return {"note": "no match_day/start_time column; skipped"}
-    cut = frame[col].median()
-    early, late = (frame[col] <= cut).values, (frame[col] > cut).values
+    stamp = pd.to_numeric(frame[col], errors="coerce")  # match_id is text
+    cut = stamp.median()
+    early, late = (stamp <= cut).values, (stamp > cut).values
     a = kmeans(best_k, seed, 10).fit(Z[early])
     b = kmeans(best_k, seed, 10).fit(Z[late])
     ari = adjusted_rand_score(a.predict(Z[late]), b.predict(Z[late]))
@@ -371,6 +373,8 @@ def parse_args():
     p.add_argument("--k-max", type=int, default=8)
     p.add_argument("--transform", choices=["none", "log"], default="none")
     p.add_argument("--figures", action="store_true")
+    p.add_argument("--fig-dir", default=None,
+                   help="figure directory (default: <repo>/figures)")
     return p.parse_args()
 
 
@@ -454,8 +458,8 @@ def main():
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     if args.figures:
-        fig_dir = ROOT / "figures"
-        fig_dir.mkdir(exist_ok=True)
+        fig_dir = Path(args.fig_dir) if args.fig_dir else ROOT / "figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
         plot_nulls(store, ks, fig_dir / "fig17_pooled_null.png")
         plot_pca(pca, fig_dir / "fig18_pooled_pca.png")
     say("done")

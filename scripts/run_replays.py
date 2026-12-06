@@ -171,8 +171,14 @@ def run(args, lookup=None, executor_cls=ProcessPoolExecutor):
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     assign = load_assignments(args.assignments)
-    chosen = fr.stratified_sample(assign, args.n, args.seed)
+    # oversample: only ~65% of matches have a salt; trim back to n below
+    want = int(args.n * max(args.oversample, 1.0))
+    chosen = fr.stratified_sample(assign, want, args.seed)
     plan = build_plan(chosen, lookup)
+    rank = {int(m): i for i, m in enumerate(chosen)}
+    plan = plan.assign(order=plan["match_id"].map(rank))
+    plan = plan.sort_values("order").drop(columns="order").head(args.n)
+    plan = plan.reset_index(drop=True)  # keeps the stratified round-robin
     print(f"{len(chosen)} sampled, {len(plan)} with salts", flush=True)
     plan.to_csv(out_dir / "plan.csv", index=False)
     cfg = {"work_dir": str(work), "out_dir": str(out_dir),
@@ -198,6 +204,8 @@ def main(argv=None):
                         help="assignments Parquet dir/file (S3 or local)")
     parser.add_argument("--n", type=int, default=300)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--oversample", type=float, default=1.6,
+                        help="sample n*this, keep the first n with salts")
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--work-dir", default="/mnt/replays",
                         help="scratch dir for .bz2/.dem (deleted per match)")

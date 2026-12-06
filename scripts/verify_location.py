@@ -331,8 +331,9 @@ def plot_results(table, path):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    top = table[(table["hero_id"] == "all")
-                & ~table["archetype"].str.contains(" - ")]
+    # difference rows are labelled "a - b"; non-string labels never match
+    is_diff = table["archetype"].astype(str).str.contains(" - ", regex=False)
+    top = table[(table["hero_id"] == "all") & ~is_diff]
     schemes = list(top["scheme"].unique())
     fig, axes = plt.subplots(len(schemes), len(METRICS), squeeze=False,
                              figsize=(3.2 * len(METRICS), 3 * len(schemes)))

@@ -358,6 +358,34 @@ class Scene:
         return np.asarray(self.fig.canvas.buffer_rgba())[..., :3].copy()
 
 
+def write_mp4(path, frames, fps):
+    """Encode RGB frames to H.264 with the ffmpeg binary (no plugin needed).
+
+    imageio's mp4 writer needs the imageio-ffmpeg package, which is often
+    missing and then silently picks a TIFF writer; the CLI avoids that.
+    """
+    import shutil
+    import subprocess
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        import imageio
+        imageio.mimsave(path, frames, fps=fps, codec="libx264", quality=6,
+                        macro_block_size=1)
+        return
+    h, w = frames[0].shape[:2]
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo",
+           "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23",
+           str(path)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    for frame in frames:
+        proc.stdin.write(np.ascontiguousarray(frame[..., :3]).tobytes())
+    proc.stdin.close()
+    if proc.wait() != 0:
+        raise RuntimeError("ffmpeg failed to encode " + str(path))
+
+
 def run_scene(scene, t_end, fps, speed, max_frames, out_base, formats):
     """Step ``scene`` through game time and write MP4/GIF files.
 
@@ -381,8 +409,7 @@ def run_scene(scene, t_end, fps, speed, max_frames, out_base, formats):
     for fmt in formats:
         path = Path(f"{out_base}.{fmt}")
         if fmt == "mp4":
-            imageio.mimsave(path, frames, fps=fps, codec="libx264",
-                            quality=6, macro_block_size=1)
+            write_mp4(path, frames, fps)
         else:
             skip = max(1, -(-len(frames) // 150))  # <= 150 GIF frames
             small = [f[::2, ::2] for f in frames[::skip]]  # half size
