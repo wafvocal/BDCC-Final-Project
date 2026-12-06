@@ -137,7 +137,6 @@ case "$STAGE" in
       --conf spark.executor.cores=4 --conf spark.task.cpus="$TASK_CPUS" \
       --conf spark.executor.memory=2g \
       --conf spark.executor.memoryOverhead=8g \
-      --conf spark.task.maxFailures=2 \
       scripts/run_replays_spark.py "$@"
     ;;
   *)
