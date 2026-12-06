@@ -50,6 +50,18 @@ def load_table(results, name):
     return pd.DataFrame(data) if isinstance(data, list) else data
 
 
+def optional_table(results, name):
+    """Like ``load_table``, but None (with a TBD note) if it is missing.
+
+    Lets the notebook run before every table of a new Spark run exists.
+    """
+    try:
+        return load_table(results, name)
+    except (IndexError, FileNotFoundError, ValueError):
+        print(f"<TBD: result table '{name}' not produced yet>")
+        return None
+
+
 def load_parquet(results, name):
     """Load a Parquet result folder written by Spark into pandas."""
     return pd.read_parquet(Path(results, name))
@@ -164,4 +176,6 @@ def readable_feature(name, names):
         return f"{names.get(int(hero), hero)}, archetype {archetype}"
     return {"rank_diff": "Rank difference (Team 0 - Team 1)",
             "rank_mean": "Average rank of the match",
-            "souls_lead_6": "Team 0 soul lead at 6:00"}.get(name, name)
+            "souls_lead_early": f"Team 0 soul lead at {config.TICK_LABEL}",
+            "souls_lead_6": f"Team 0 soul lead at {config.TICK_LABEL}",
+            }.get(name, name)

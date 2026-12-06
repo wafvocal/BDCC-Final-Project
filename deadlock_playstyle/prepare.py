@@ -128,6 +128,7 @@ def match_flags(players):
 
     return players.groupBy("match_id").agg(
         F.count("*").alias("rows"),
+        F.max(F.col("ranked").cast("int")).alias("ranked"),
         F.sum((F.col("team") == "Team0").cast("int")).alias("team0_rows"),
         every(F.col("decisive") & F.col("scored")).alias("decisive"),
         every(~F.col("abandoned")).alias("no_abandon"),
@@ -140,13 +141,14 @@ def filter_funnel(players):
     """Apply each filter in turn and record how much data it keeps.
 
     ``players`` is the per-player table from ``features.build_players``,
-    already limited to ranked matches in the Normal game mode. Every filter
-    keeps or drops whole matches, so the filters run on a small table with
-    one row per match, and the players of the surviving matches are kept.
+    limited to ranked and unranked matches in the Normal game mode. Every
+    filter keeps or drops whole matches, so the filters run on a small table
+    with one row per match, and the players of the surviving matches are
+    kept. Each step reports all matches and the ranked and unranked parts.
     """
     team_size = config.PLAYERS_PER_TEAM
     steps = [
-        ("Ranked matches, Normal mode", None),
+        ("Normal mode (ranked + unranked)", None),
         ("Decisive and scored result", F.col("decisive") == 1),
         ("Complete teams (6 vs 6)",
          (F.col("rows") == 2 * team_size)
@@ -154,24 +156,35 @@ def filter_funnel(players):
         ("No player left the match", F.col("no_abandon") == 1),
         (f"At least {config.MIN_DURATION_S // 60} minutes long",
          F.col("duration_s") >= config.MIN_DURATION_S),
-        ("6:00 stats present for every player", F.col("early_tick") == 1),
+        (f"{config.TICK_LABEL} stats present for every player",
+         F.col("early_tick") == 1),
     ]
     matches = match_flags(players).persist(StorageLevel.MEMORY_AND_DISK)
+    ranked = F.col("ranked") == 1
     kept = matches
     funnel = []
     for name, condition in steps:
         if condition is not None:
             kept = kept.filter(condition)
-        totals = kept.agg(F.count("*").alias("matches"),
-                          F.sum("rows").alias("rows")).collect()[0]
-        rows = int(totals["rows"] or 0)
+        totals = kept.agg(
+            F.count("*").alias("matches"),
+            F.sum("rows").alias("rows"),
+            F.count(F.when(ranked, 1)).alias("matches_ranked"),
+            F.sum(F.when(ranked, F.col("rows"))).alias("rows_ranked"),
+        ).collect()[0]
+        rows, matches_all = int(totals["rows"] or 0), int(totals["matches"])
+        rows_ranked = int(totals["rows_ranked"] or 0)
+        matches_ranked = int(totals["matches_ranked"])
         first = funnel[0]["rows"] if funnel else rows
         previous = funnel[-1]["rows"] if funnel else rows
-        funnel.append({"step": name, "rows": rows,
-                       "matches": int(totals["matches"]),
+        funnel.append({"step": name, "rows": rows, "matches": matches_all,
+                       "rows_ranked": rows_ranked,
+                       "rows_unranked": rows - rows_ranked,
+                       "matches_ranked": matches_ranked,
+                       "matches_unranked": matches_all - matches_ranked,
                        "share_of_previous": rows / previous if previous
                        else 0.0,
-                       "share_of_ranked": rows / first if first else 0.0})
+                       "share_of_first": rows / first if first else 0.0})
     survivors = players.join(kept.select("match_id"), "match_id",
                              "left_semi")
     return survivors, pd.DataFrame(funnel)

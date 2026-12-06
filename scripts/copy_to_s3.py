@@ -10,6 +10,9 @@ with the right size are skipped, which makes it safe to rerun after an
 interruption. If a run is killed outright, unfinished multipart uploads can
 linger; list them with `aws s3api list-multipart-uploads --bucket <bucket>`.
 
+To grow the data backwards in time (keeps the files already copied):
+    python scripts/copy_to_s3.py --target-gb 100 --extend --dry-run
+
 Usage (on Jojie, from the repo root):
     python scripts/copy_to_s3.py --dry-run
     nohup python scripts/copy_to_s3.py > data/copy_to_s3.log 2>&1 &
@@ -78,11 +81,8 @@ def pick_newest(files, target_bytes):
     return picked
 
 
-def build_file_list(target_gb):
-    """Choose the files to copy and describe them, with their S3 keys."""
-    manifest = load_manifest()
-    picked = pick_newest(manifest["tables"]["match_player"]["files"],
-                         target_gb * 1e9)
+def describe_files(picked, manifest):
+    """Describe the chosen files and their totals, with their S3 keys."""
     keep = ["key", "partition", "bytes", "rows", "min_match_id",
             "max_match_id", "min_start_time", "max_start_time"]
     files = [{**{k: meta[k] for k in keep}, "s3_key": s3_key(meta["key"])}
@@ -101,11 +101,53 @@ def build_file_list(target_gb):
     }
 
 
-def load_or_build_file_list(target_gb, refresh):
-    """Reuse the saved file list, or build and save a new one."""
+def build_file_list(target_gb):
+    """Choose the files to copy and describe them, with their S3 keys."""
+    manifest = load_manifest()
+    picked = pick_newest(manifest["tables"]["match_player"]["files"],
+                         target_gb * 1e9)
+    return describe_files(picked, manifest)
+
+
+def extend_file_list(selection, target_gb):
+    """Grow a saved file list backwards in time until it reaches target_gb.
+
+    Every file already in the list is kept. New files are the newest base
+    files that are older than the oldest file in the list, so the data
+    grows into the past and the matches already copied do not change.
+    """
+    manifest = load_manifest()
+    have = {f["key"] for f in selection["file_list"]}
+    oldest = min(f["max_start_time"] for f in selection["file_list"])
+    older = [f for f in manifest["tables"]["match_player"]["files"]
+             if f["kind"] == "base" and f["key"] not in have
+             and f["max_start_time"] <= oldest]
+    older.sort(key=lambda f: f["max_start_time"], reverse=True)
+    total = sum(f["bytes"] for f in selection["file_list"])
+    added = []
+    for meta in older:
+        if total >= target_gb * 1e9:
+            break
+        added.append(meta)
+        total += meta["bytes"]
+    by_key = {f["key"]: f for f in manifest["tables"]["match_player"]["files"]}
+    # Re-describe from the manifest; fall back to the saved entry if a file
+    # is no longer listed there
+    kept = [by_key.get(f["key"], f) for f in selection["file_list"]]
+    extended = describe_files(kept + added, manifest)
+    extended["extended_from_files"] = len(selection["file_list"])
+    return extended
+
+
+def load_or_build_file_list(target_gb, refresh, extend=False):
+    """Reuse the saved file list, extend it backwards, or build a new one."""
     if FILE_LIST.exists() and not refresh:
-        return json.loads(FILE_LIST.read_text())
-    selection = build_file_list(target_gb)
+        saved = json.loads(FILE_LIST.read_text())
+        if not extend or saved["total_bytes"] >= target_gb * 1e9:
+            return saved
+        selection = extend_file_list(saved, target_gb)
+    else:
+        selection = build_file_list(target_gb)
     FILE_LIST.parent.mkdir(parents=True, exist_ok=True)
     FILE_LIST.write_text(json.dumps(selection, indent=1) + "\n")
     return selection
@@ -196,6 +238,9 @@ def main():
                         help="files copied at the same time (default 4)")
     parser.add_argument("--refresh", action="store_true",
                         help="pick the files again from the latest manifest")
+    parser.add_argument("--extend", action="store_true",
+                        help="keep the saved files and add older ones until "
+                             "--target-gb is reached")
     parser.add_argument("--dry-run", action="store_true",
                         help="show what would be copied, then stop")
     parser.add_argument("--bucket", default=BUCKET,
@@ -206,7 +251,8 @@ def main():
         parser.error("set --bucket or the PROJECT_BUCKET environment variable")
     BUCKET = args.bucket.removeprefix("s3://").rstrip("/")
 
-    selection = load_or_build_file_list(args.target_gb, args.refresh)
+    selection = load_or_build_file_list(args.target_gb, args.refresh,
+                                        args.extend)
     files = selection["file_list"]
     log(f"{len(files)} files, {selection['total_bytes'] / 1e9:.1f} GB, "
         f"{selection['total_rows']:,} rows, matches from "

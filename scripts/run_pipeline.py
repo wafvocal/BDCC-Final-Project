@@ -21,17 +21,21 @@ Quick local test on Jojie (one sample file, small settings):
 """
 import argparse
 import json
+import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
 
+import pandas as pd
 from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from deadlock_playstyle import (archetypes, assets, config,  # noqa: E402
-                                features, outcomes, predict, prepare)
+                                features, model_eval, outcomes, pooled,
+                                predict, prepare)
 
 LOG = []
 START = time.time()
@@ -71,6 +75,9 @@ def parse_args():
                         help="run Spark in local mode (for testing on Jojie)")
     parser.add_argument("--driver-memory", default="16g",
                         help="driver memory in local mode (default 16g)")
+    parser.add_argument("--shuffle-partitions", type=int, default=16,
+                        help="shuffle partitions in local mode (4 for tiny "
+                             "tests)")
     parser.add_argument("--skip-profile", action="store_true",
                         help="skip the full-scan column profile (testing)")
     parser.add_argument("--min-hero-rows", type=int,
@@ -81,21 +88,48 @@ def parse_args():
     parser.add_argument("--hero-threads", type=int,
                         default=config.HERO_THREADS)
     parser.add_argument("--gbt-iterations", type=int, default=40)
+    parser.add_argument("--tune", action="store_true",
+                        help="tune model settings by CV on the train split")
+    parser.add_argument("--split", choices=["random", "time"],
+                        default="random",
+                        help="random or time-based (later days) test set")
+    parser.add_argument("--cv-parallelism", type=int, default=1)
+    parser.add_argument("--tune-rows", type=int, default=200000,
+                        help="train matches sampled for tuning")
+    parser.add_argument("--xgb-max-train", type=int, default=250000,
+                        help="cap on train matches for XGBoost (driver "
+                             "memory)")
+    parser.add_argument("--permute", action="store_true",
+                        help="grouped permutation importance (B and D)")
+    parser.add_argument("--skip-pooled", action="store_true",
+                        help="skip the shared (pooled) archetypes")
+    parser.add_argument("--pooled-k-max", type=int, default=8)
+    parser.add_argument("--pooled-selection-rows", type=int,
+                        default=200000)
     return parser.parse_args()
 
 
-def build_spark(local, driver_memory):
+def build_spark(local, driver_memory, shuffle_partitions=16):
     """Spark session; local mode uses every core of the machine."""
     builder = (SparkSession.builder.appName("deadlock-playstyle")
                .config("spark.sql.session.timeZone", "UTC")
                .config("spark.ui.showConsoleProgress", "false")
                # Arrow speeds up pandas conversions; Spark falls back
                # without it if pyarrow is missing
-               .config("spark.sql.execution.arrow.pyspark.enabled", "true"))
+               .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+               # The clustering runs thousands of small jobs; by default
+               # the driver keeps history for all of them, which filled
+               # the 16 GB primary node and got the step killed
+               .config("spark.ui.retainedJobs", "100")
+               .config("spark.ui.retainedStages", "100")
+               .config("spark.ui.retainedTasks", "2000")
+               .config("spark.sql.ui.retainedExecutions", "50")
+               .config("spark.ui.dagGraph.retainedRootRDDs", "100"))
     if local:
         builder = (builder.master("local[*]")
                    .config("spark.driver.memory", driver_memory)
-                   .config("spark.sql.shuffle.partitions", "16"))
+                   .config("spark.sql.shuffle.partitions",
+                           str(shuffle_partitions)))
     return builder.getOrCreate()
 
 
@@ -128,7 +162,7 @@ def prepare_stage(spark, raw, args):
     log("funnel: " + "; ".join(f"{r.step}: {r.rows:,} rows"
                                for r in funnel.itertuples()))
     save_json(spark, funnel, f"{args.output}/funnel")
-    used = kept.select(*config.FEATURES, "rank_flat", "net_worth_6",
+    used = kept.select(*config.FEATURES, "rank_flat", "net_worth_early",
                        "average_badge")
     save_json(spark, prepare.column_profile(used),
               f"{args.output}/filtered_columns")
@@ -141,7 +175,8 @@ def prepare_stage(spark, raw, args):
 
 def describe_stage(spark, kept, args):
     """Hero win and pick rates and match-level tables for the kept data."""
-    save_json(spark, outcomes.hero_rates(kept).toPandas(),
+    # Hero rates use ranked matches, like every other outcome table
+    save_json(spark, outcomes.hero_rates(ranked_only(kept)).toPandas(),
               f"{args.output}/hero_rates")
     overview = outcomes.match_overview(kept).persist(
         StorageLevel.MEMORY_AND_DISK)
@@ -168,15 +203,84 @@ def archetype_stage(spark, kept, args):
                      "left").persist(StorageLevel.MEMORY_AND_DISK)
 
 
+def save_booster(booster, path):
+    """Save an XGBoost booster (trained on the driver) as JSON at ``path``.
+
+    Local paths are written directly; S3 paths go through a temporary file
+    and the AWS CLI, which is on the EMR primary node.
+    """
+    if not path.startswith("s3://"):
+        Path(path).mkdir(parents=True, exist_ok=True)
+        booster.save_model(str(Path(path) / "model.json"))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        local = str(Path(tmp) / "model.json")
+        booster.save_model(local)
+        subprocess.run(["aws", "s3", "cp", local, f"{path}/model.json",
+                        "--only-show-errors"], check=True)
+
+
+def ranked_only(frame):
+    """Rows from ranked matches (all rows if there is no ``ranked`` flag)."""
+    if "ranked" in frame.columns:
+        return frame.filter(F.col("ranked"))
+    return frame
+
+
 def outcome_stage(spark, labeled, args):
-    """Win and pick rates per archetype, overall and by rank tier."""
-    save_json(spark, outcomes.archetype_rates(labeled).toPandas(),
+    """Win and pick rates per archetype, gaps with match-clustered CIs.
+
+    Ranked matches give the main results; unranked ones are a robustness
+    check (``archetype_rates_unranked`` and the ``ranked`` column of the
+    clustered gaps). Rank tiers and the fight-score control are ranked only.
+    """
+    ranked = ranked_only(labeled)
+    save_json(spark, outcomes.archetype_rates(ranked).toPandas(),
               f"{args.output}/archetype_rates")
-    save_json(spark, outcomes.tier_rates(labeled).toPandas(),
+    if "ranked" in labeled.columns:
+        save_json(spark, outcomes.archetype_rates(
+            labeled.filter(~F.col("ranked"))).toPandas(),
+            f"{args.output}/archetype_rates_unranked")
+    by = "ranked" if "ranked" in labeled.columns else None
+    gaps = outcomes.gap_with_cluster_se(labeled, "archetype", by=by)
+    save_json(spark, outcomes.add_fdr(gaps.toPandas()),
+              f"{args.output}/archetype_gaps_cluster")
+    save_json(spark, outcomes.tier_rates(ranked).toPandas(),
               f"{args.output}/tier_rates")
     save_json(spark, outcomes.lane_mix(labeled).toPandas(),
               f"{args.output}/lane_mix")
-    log("saved win and pick rates")
+    save_json(spark, outcomes.fight_score_control(ranked),
+              f"{args.output}/fight_control")
+    save_json(spark, outcomes.fight_deciles(ranked).toPandas(),
+              f"{args.output}/fight_deciles")
+    log("saved win and pick rates, clustered gaps and fight control")
+
+
+def pooled_stage(spark, labeled, args):
+    """Shared archetypes across heroes, their gaps and robustness checks.
+
+    Does not change ``labeled``; the shared labels are saved on their own
+    and joined here for the gap table. Returns the shared assignments.
+    """
+    result = pooled.fit_pooled(
+        labeled, args.output,
+        k_range=range(2, args.pooled_k_max + 1),
+        selection_rows=args.pooled_selection_rows, log=log)
+    for name in ("k_table", "profiles", "per_hero_mix"):
+        save_json(spark, result[name], f"{args.output}/pooled_{name}")
+    shared = labeled.join(result["assignments"],
+                          ["match_id", "player_slot", "hero_id"])
+    by = "ranked" if "ranked" in labeled.columns else None
+    gaps = outcomes.gap_with_cluster_se(shared, "shared_archetype", by=by)
+    save_json(spark, outcomes.add_fdr(gaps.toPandas()),
+              f"{args.output}/shared_archetype_gaps")
+    if by:
+        ari = pooled.ranked_only_agreement(labeled, result["assignments"],
+                                           result["k"])
+        save_json(spark, {"k": result["k"], "ranked_only_ari": ari},
+                  f"{args.output}/pooled_ranked_agreement")
+    log(f"shared archetypes: k {result['k']}")
+    return result["assignments"]
 
 
 def death_stage(labeled, args):
@@ -211,14 +315,39 @@ def predict_stage(spark, labeled, args):
     hero_ids = sorted(picked | banned)
     table = predict.match_table(labeled, hero_ids).persist(
         StorageLevel.MEMORY_AND_DISK)
-    result = predict.evaluate_models(table, args.gbt_iterations, log=log)
-    for name in ("metrics", "importances", "coefficients", "predictions"):
+    result = predict.evaluate_models(
+        table, args.gbt_iterations, log=log, tune=args.tune,
+        split=args.split, parallelism=args.cv_parallelism,
+        permute=args.permute, tune_rows=args.tune_rows,
+        xgb_max_train=args.xgb_max_train)
+    for name in ("metrics", "importances", "coefficients", "predictions",
+                 "predictions_long"):
         save_json(spark, result[name], f"{args.output}/model_{name}")
+    if args.permute:
+        save_json(spark, result["permutation"],
+                  f"{args.output}/model_permutation")
+    # Paired bootstrap AUC differences against model A, same test matches
+    long = result["predictions_long"]
+    for learner in ("xgb", "gbt", "logistic"):
+        names = set(long["model"])
+        others = [f"{m}_{learner}" for m in "BCDE"
+                  if f"{m}_{learner}" in names]
+        if f"A_{learner}" in names and others:
+            save_json(spark, model_eval.compare_models(
+                long, f"A_{learner}", others),
+                f"{args.output}/model_paired_{learner}")
+    calibration = [model_eval.calibration_table(long, m)
+                   for m in sorted(set(long["model"]))]
+    save_json(spark, pd.concat(calibration, ignore_index=True),
+              f"{args.output}/model_calibration")
     save_json(spark, {k: len(v) for k, v in result["groups"].items()},
               f"{args.output}/feature_groups")
     for learner_name, model in result["models"].items():
-        model.write().overwrite().save(
-            f"{args.output}/models/{learner_name}_full")
+        path = f"{args.output}/models/{learner_name}_full"
+        if hasattr(model, "write"):
+            model.write().overwrite().save(path)
+        else:
+            save_booster(model, path)
     for name, rows in [("test", SHAP_MATCHES),
                        ("train", TRAIN_SAMPLE_MATCHES)]:
         frame = result[name]
@@ -231,7 +360,8 @@ def predict_stage(spark, labeled, args):
 def main():
     """Run every stage in order and save the run log."""
     args = parse_args()
-    spark = build_spark(args.local, args.driver_memory)
+    spark = build_spark(args.local, args.driver_memory,
+                        args.shuffle_partitions)
     spark.sparkContext.setLogLevel("WARN")
     log(f"Spark {spark.version}, default parallelism "
         f"{spark.sparkContext.defaultParallelism}")
@@ -244,8 +374,18 @@ def main():
     describe_stage(spark, kept, args)
     labeled = archetype_stage(spark, kept, args)
     outcome_stage(spark, labeled, args)
+    if not args.skip_pooled:
+        shared = pooled_stage(spark, labeled, args)
     death_stage(labeled, args)
-    predict_stage(spark, labeled, args)
+    # Outcome models use ranked matches only (rank is a control)
+    # Model E (team shared-archetype mix) needs the shared labels
+    model_input = ranked_only(labeled)
+    if not args.skip_pooled:
+        model_input = model_input.join(
+            shared.select("match_id", "player_slot", "hero_id",
+                          F.col("shared_archetype").cast("string")),
+            ["match_id", "player_slot", "hero_id"], "left")
+    predict_stage(spark, model_input, args)
     log("done")
     save_json(spark, {"log": LOG, "args": vars(args),
                       "spark_version": spark.version},

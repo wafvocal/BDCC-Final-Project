@@ -493,6 +493,22 @@ MODEL_COMPARISONS = [
     ("C_gbt", "A_gbt")]
 
 
+def model_comparisons(predictions: pd.DataFrame) -> list:
+    """``MODEL_COMPARISONS`` for the models present in ``predictions``.
+
+    The tree learner is XGBoost in new runs (``_xgb`` columns) and Spark
+    GBT in old runs or the fallback; model E is compared with C if fitted.
+    """
+    tree = "xgb" if "A_xgb" in predictions else "gbt"
+    pairs = [(new.replace("_gbt", f"_{tree}"), base.replace("_gbt",
+                                                             f"_{tree}"))
+             for new, base in MODEL_COMPARISONS]
+    pairs += [(f"E_{learner}", f"C_{learner}")
+              for learner in ("logistic", tree)]
+    return [pair for pair in pairs
+            if pair[0] in predictions and pair[1] in predictions]
+
+
 def most_played(hero_summary: pd.DataFrame, count: int | None = None
                 ) -> list:
     """Hero IDs from the most to the least played (optionally the top)."""
@@ -508,8 +524,8 @@ def two_archetype_heroes(hero_ids, k_of: pd.Series, count: int = 2) -> list:
 def comparison_label(comparison: str) -> str:
     """Turn "B_logistic vs A_logistic" into "B vs A (logistic regression)"."""
     new, base = comparison.split(" vs ")
-    learner = {"logistic": "logistic regression",
-               "gbt": "boosted trees"}[new.split("_")[1]]
+    learner = {"logistic": "logistic regression", "gbt": "boosted trees",
+               "xgb": "XGBoost"}[new.split("_")[1]]
     return f"{new.split('_')[0]} vs {base.split('_')[0]} ({learner})"
 
 
@@ -518,9 +534,11 @@ def _feature_sets(columns) -> dict:
     base = ["rank_diff", "rank_mean"] + [
         c for c in columns if c.startswith(("h_", "b_"))]
     archetypes = [c for c in columns if c.startswith("a_")]
+    # The soul-lead column was renamed when the snapshot became a setting
+    lead = [c for c in columns if c.startswith("souls_lead")][:1]
     return {"A": base, "B": base + archetypes,
-            "C": base + ["souls_lead_6"],
-            "D": base + ["souls_lead_6"] + archetypes}
+            "C": base + lead,
+            "D": base + lead + archetypes}
 
 
 def penalty_sensitivity(results, penalties=(0.001, 0.003, 0.01, 0.03, 0.1)
@@ -608,6 +626,24 @@ def load_spark_gbt(model_dir) -> tuple[list[str], dict]:
                      "tree_output": "raw_value"}
 
 
+def _xgb_shap(model_file: Path, test: pd.DataFrame, rows: int) -> tuple:
+    """SHAP values (log-odds) of a saved XGBoost booster on test rows.
+
+    XGBoost computes exact TreeSHAP itself (``pred_contribs``); the last
+    column it returns is the bias term and is dropped. Returns the model's
+    input columns, the SHAP values and the input matrix.
+    """
+    import xgboost as xgb
+
+    booster = xgb.Booster()
+    booster.load_model(str(model_file))
+    columns = booster.feature_names
+    x_test = test[columns].to_numpy(dtype=float)[:rows]
+    contribs = booster.predict(xgb.DMatrix(x_test, feature_names=columns),
+                               pred_contribs=True)
+    return columns, contribs[:, :-1], x_test
+
+
 class ShapResult(NamedTuple):
     """SHAP values of the test rows, with the inputs needed to plot them."""
     values: np.ndarray
@@ -619,18 +655,24 @@ class ShapResult(NamedTuple):
 def shap_summary(results, names: dict, rows: int = 5000) -> ShapResult:
     """SHAP values (log-odds) of the full boosted-tree model on test matches.
 
-    The saved Spark model is read directly from its files, so neither Spark
-    nor Java is needed. ``shares`` sums the mean absolute SHAP value of each
+    Uses the saved XGBoost model if present, otherwise the saved Spark GBT
+    model, read directly from its files, so neither Spark nor Java is
+    needed. ``shares`` sums the mean absolute SHAP value of each
     feature group.
     """
-    import shap
-
-    columns, model = load_spark_gbt(Path(results) / "models" / "gbt_full")
     test = report.load_parquet(results, "test_sample")
-    x_test = test[columns].to_numpy(dtype=float)[:rows]
-    # TreeExplainer explains Spark's raw margin, which is half the
-    # log-odds of a Team 0 win, so double it
-    values = 2 * shap.TreeExplainer(model).shap_values(x_test)
+    xgb_file = Path(results) / "models" / "xgb_full" / "model.json"
+    if xgb_file.exists():
+        columns, values, x_test = _xgb_shap(xgb_file, test, rows)
+    else:  # Spark GBT (older runs, or the fallback without xgboost)
+        import shap
+
+        columns, model = load_spark_gbt(Path(results) / "models" /
+                                        "gbt_full")
+        x_test = test[columns].to_numpy(dtype=float)[:rows]
+        # TreeExplainer explains Spark's raw margin, which is half the
+        # log-odds of a Team 0 win, so double it
+        values = 2 * shap.TreeExplainer(model).shap_values(x_test)
     mean_abs = pd.Series(np.abs(values).mean(axis=0), index=columns)
     return ShapResult(values, x_test,
                       [report.readable_feature(f, names) for f in columns],
