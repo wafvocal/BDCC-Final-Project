@@ -1,2 +1,5 @@
 # Binary files: no line-ending conversion or text diffs
 *.pdf binary
+
+# Shell scripts run on EMR (Linux): always LF
+*.sh text eol=lf

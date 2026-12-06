@@ -1,9 +1,19 @@
 """Settings shared by the pipeline stages."""
+import os
+
+
+def clock(seconds):
+    """Format seconds as a match clock, e.g. 360 -> '6:00'."""
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
 
 # Time windows. Stats arrays have ticks at 180 s, 360 s, 540 s, ... so the
 # 6:00 tick is the last full snapshot inside the first eight minutes.
-EARLY_TICK_S = 360  # stats snapshot used for early-game features
-EARLY_EVENT_S = 480  # cutoff for item purchases and deaths (8:00)
+# Both can be overridden with environment variables for sensitivity runs.
+EARLY_TICK_S = int(os.environ.get("EARLY_TICK_S", 360))  # stats snapshot
+EARLY_EVENT_S = int(os.environ.get("EARLY_EVENT_S", 480))  # items, deaths
+TICK_LABEL = clock(EARLY_TICK_S)
+EVENT_LABEL = clock(EARLY_EVENT_S)
 MIN_DURATION_S = 600  # shortest match kept (10:00)
 PLAYERS_PER_TEAM = 6
 
@@ -12,8 +22,8 @@ K_RANGE = range(2, 7)  # numbers of archetypes tried for each hero
 SELECTION_ROWS = 30000  # rows per hero used to choose k
 STABILITY_MIN = 0.6  # adjusted Rand index needed between half-sample fits
 MIN_HERO_ROWS = 2000  # heroes with fewer filtered rows are not clustered
-HERO_THREADS = 4  # heroes clustered at the same time
-HERO_PARTITIONS = 8  # partitions per hero (fewer tasks per K-means pass)
+HERO_THREADS = 8  # heroes clustered at the same time
+HERO_PARTITIONS = 16  # partitions per hero (fewer tasks per K-means pass)
 
 # Prediction
 TEST_FRACTION = 0.2

@@ -67,6 +67,18 @@ def load_table(results, name):
     return pd.DataFrame(data) if isinstance(data, list) else data
 
 
+def optional_table(results, name):
+    """Like ``load_table``, but None (with a TBD note) if it is missing.
+
+    Lets the notebook run before every table of a new Spark run exists.
+    """
+    try:
+        return load_table(results, name)
+    except (IndexError, FileNotFoundError, ValueError):
+        print(f"⟨TBD: result table '{name}' not produced yet⟩")
+        return None
+
+
 def load_parquet(results, name):
     """Load a Parquet result folder written by Spark into pandas."""
     return pd.read_parquet(Path(results, name))
@@ -181,7 +193,9 @@ def readable_feature(name, names):
         return f"{names.get(int(hero), hero)}, archetype {archetype}"
     return {"rank_diff": "Rank difference (Team 0 - Team 1)",
             "rank_mean": "Average rank of the match",
-            "souls_lead_6": "Team 0 soul lead at 6:00"}.get(name, name)
+            "souls_lead_early": f"Team 0 soul lead at {config.TICK_LABEL}",
+            "souls_lead_6": f"Team 0 soul lead at {config.TICK_LABEL}",
+            }.get(name, name)
 
 
 # ----------------------------------------------------------------- figures
@@ -217,16 +231,24 @@ def _row(ax, y, boxes, width, height=0.8, x0=0.2, gap=0.3):
     return edges
 
 
-def pipeline_figure():
-    """Draw the whole pipeline, from the data lake to the report."""
+def pipeline_figure(raw_profile=None):
+    """Draw the whole pipeline, from the data lake to the report.
+
+    ``raw_profile`` may hold ``files``, ``size_gb``, ``rows`` and
+    ``columns`` of the raw data; missing keys fall back to the defaults.
+    """
+    raw = {"files": 264, "size_gb": 100.4, "rows": 65.4e6, "columns": 164}
+    raw.update(raw_profile or {})
     fig, ax = plt.subplots(figsize=(12, 5.2))
     ax.set_xlim(0, 12)
     ax.set_ylim(0, 5.2)
     ax.axis("off")
     source = _row(ax, 4.2, [
         ("Deadlock API data lake\n(match_player, Parquet)", GREY),
-        ("EMR step: copy the newest\n162 files (copy_to_s3.py)", GREY),
-        ("Amazon S3: raw/\n60.1 GB, 38.7M rows", ORANGE)],
+        (f"EMR step: copy the newest\n{raw['files']} files (copy_to_s3.py)",
+         GREY),
+        (f"Amazon S3: raw/\n{raw['size_gb']:.1f} GB, "
+         f"{raw['rows'] / 1e6:.1f}M rows", ORANGE)],
         width=3.6, x0=0.2, gap=0.4)
     ax.add_patch(FancyBboxPatch((0.1, 1.55), 11.8, 2.1,
                                 boxstyle="round,pad=0.02",
@@ -235,17 +257,18 @@ def pipeline_figure():
             "m5.xlarge nodes (4 vCPU, 16 GiB each)", ha="center",
             fontsize=9, weight="bold", color="#333333")
     spark = _row(ax, 2.05, [
-        ("1. Profile all\n164 columns", BLUE),
-        ("2. Filter to\ncomplete ranked\nmatches", BLUE),
-        ("3. Early-game\nfeatures\n(first 6-8 min)", BLUE),
-        ("4. Archetypes:\nK-means per hero\n+ GMM check", PURPLE),
-        ("5. Win and pick\nrates, Wilson\n95% intervals", GREEN),
-        ("6. Match models\nA-D: logistic\nand GBT", RED)],
+        (f"1. Profile all\n{raw['columns']} columns", BLUE),
+        ("2. Filter: Normal\nmode, ranked +\nunranked", BLUE),
+        (f"3. Early-game\nfeatures\n(first {config.TICK_LABEL}-"
+         f"{config.EVENT_LABEL})", BLUE),
+        ("4. Archetypes:\nper hero + pooled\nK-means", PURPLE),
+        ("5. Win-rate gaps,\nclustered SEs,\nFDR", GREEN),
+        ("6. Models A-E:\ntuned by CV,\nlogistic + GBT", RED)],
         width=1.6, height=1.0, x0=0.4, gap=0.3)
     results = _row(ax, 0.25, [
         ("Amazon S3: results/\n(JSON tables, Parquet\nsamples, models)",
          ORANGE),
-        ("Jojie: bootstrap AUC,\nUMAP + HDBSCAN,\nSHAP, figures", GREEN),
+        ("Jojie: bootstrap AUC,\nUMAP + HDBSCAN,\nSHAP, replay maps", GREEN),
         ("Report: main.ipynb\nand HTML export", GREY)],
         width=3.6, x0=0.2, gap=0.4)
     raw_x = source[2][0][0] + 1.8  # center of the S3 raw box
@@ -273,6 +296,7 @@ def overview_figure(days, durations, badges, ranks):
     axes[1].axvline(config.MIN_DURATION_S / 60, color=RED, ls="--", lw=1)
     axes[1].set_title("(b) Match length")
     axes[1].set_xlabel("Minutes")
+    badges = badges.dropna(subset=["average_badge"])  # unranked: no badge
     tiers = (badges.assign(tier=badges["average_badge"] // 10)
              .groupby("tier", as_index=False)["matches"].sum())
     axes[2].bar(tiers["tier"].astype(str), tiers["matches"], color=BLUE,
@@ -288,17 +312,69 @@ def overview_figure(days, durations, badges, ranks):
 
 
 def funnel_figure(funnel):
-    """Plot the rows kept after each filtering step."""
+    """Plot the rows kept after each filtering step, by queue if known."""
     fig, ax = plt.subplots(figsize=(9, 3.2))
     steps = funnel.iloc[::-1]
-    ax.barh(steps["step"], steps["rows"] / 1e6, color=BLUE, alpha=0.85)
+    share = ("share_of_first" if "share_of_first" in steps
+             else "share_of_ranked")  # old funnel JSON
+    if "rows_ranked" in steps:
+        ax.barh(steps["step"], steps["rows_ranked"] / 1e6, color=BLUE,
+                alpha=0.85, label="Ranked")
+        ax.barh(steps["step"], steps["rows_unranked"] / 1e6,
+                left=steps["rows_ranked"] / 1e6, color=ORANGE, alpha=0.85,
+                label="Unranked")
+        ax.legend(fontsize=8, loc="lower right")
+    else:
+        ax.barh(steps["step"], steps["rows"] / 1e6, color=BLUE, alpha=0.85)
     for y, row in enumerate(steps.itertuples()):
         ax.text(row.rows / 1e6, y, f"  {row.rows:,} rows, "
-                f"{row.matches:,} matches ({row.share_of_ranked:.1%})",
+                f"{row.matches:,} matches ({getattr(row, share):.1%})",
                 va="center", fontsize=8.5)
     ax.set_xlabel("Player rows (millions)")
     ax.set_xlim(0, steps["rows"].max() / 1e6 * 1.6)
     ax.grid(axis="y", visible=False)
+    fig.tight_layout()
+    return fig
+
+
+def decile_figure(deciles, control=None):
+    """Win rate by within-hero fight-score decile (1 = most passive).
+
+    ``deciles`` has ``decile`` and ``win_rate``; ``control`` (optional,
+    the ``fight_control`` table) adds the fight-score coefficient without
+    and with the early soul lead to the title.
+    """
+    fig, ax = plt.subplots(figsize=(6, 3.4))
+    ax.plot(deciles["decile"], deciles["win_rate"] * 100, "o-", color=RED)
+    ax.axhline(50, color=GREY, lw=0.8, ls="--")
+    ax.set_xticks(range(1, 11))
+    ax.set_xlabel("Fight-score decile within hero (1 = most passive)")
+    ax.set_ylabel("Win rate (%)")
+    if control is not None and len(control) > 1:
+        ax.set_title("Fight-score coefficient (logit): "
+                     f"{control['fight_score'].iloc[0]:+.3f} before, "
+                     f"{control['fight_score'].iloc[1]:+.3f} with soul lead",
+                     fontsize=9)
+    fig.tight_layout()
+    return fig
+
+
+def location_figure(table, metric="lane_frac", scheme="archetype"):
+    """Mean of a replay-position metric per archetype with bootstrap CIs.
+
+    ``table`` is the CSV written by ``scripts/verify_location.py``; only the
+    all-heroes rows of one scheme and single archetypes (not differences)
+    are drawn.
+    """
+    top = table[(table["hero_id"].astype(str) == "all")
+                & (table["scheme"] == scheme) & (table["metric"] == metric)
+                & ~table["archetype"].astype(str).str.contains(" - ")]
+    fig, ax = plt.subplots(figsize=(6, 3.2))
+    err = [top["mean"] - top["ci_lo"], top["ci_hi"] - top["mean"]]
+    ax.bar(top["archetype"].astype(str), top["mean"], yerr=err, capsize=3,
+           color=BLUE, alpha=0.85)
+    ax.set_ylabel(metric.replace("_", " "))
+    ax.set_xlabel("Archetype")
     fig.tight_layout()
     return fig
 
@@ -364,7 +440,12 @@ def radar_figure(named, hero_ids, names, clip=1.5):
 
 
 def gap_figure(rates, named, names, top=16):
-    """Plot each archetype's win-rate gap to its hero (top heroes)."""
+    """Plot each archetype's win-rate gap to its hero (top heroes).
+
+    Uses the match-clustered ``gap_low``/``gap_high`` if ``rates`` has them,
+    otherwise the Wilson interval of the archetype's win rate.
+    """
+    clustered = "gap_low" in rates and rates["gap_low"].notna().all()
     merged = rates.merge(named[["hero_id", "archetype", "style",
                                 "label"]], on=["hero_id", "archetype"])
     heroes = (merged.groupby("hero_id")["games"].sum()
@@ -374,8 +455,11 @@ def gap_figure(rates, named, names, top=16):
         hero = merged[merged["hero_id"] == hero_id]
         offsets = np.linspace(-0.22, 0.22, len(hero))
         for offset, row in zip(offsets, hero.itertuples()):
-            low = (row.ci_low - row.hero_win_rate) * 100
-            high = (row.ci_high - row.hero_win_rate) * 100
+            if clustered:  # match-clustered interval of the gap itself
+                low, high = row.gap_low * 100, row.gap_high * 100
+            else:  # Wilson interval of the rate (player level, too narrow)
+                low = (row.ci_low - row.hero_win_rate) * 100
+                high = (row.ci_high - row.hero_win_rate) * 100
             color = STYLE_COLORS.get(row.style, GREY)
             ax.plot([low, high], [y + offset] * 2, color=color, lw=1.4)
             ax.plot(row.gap * 100, y + offset, "o", color=color, ms=4)
@@ -418,7 +502,7 @@ def fight_gap_figure(rates, named):
 
 def tier_figure(tier_rates, named, ranks):
     """Plot the gap of the most and least aggressive archetypes by rank."""
-    rates = tier_rates.copy()
+    rates = tier_rates.dropna(subset=["tier"]).copy()  # skip unranked
     totals = rates.groupby(["tier", "hero_id"])[["wins", "games"]].sum()
     hero_rate = (totals["wins"] / totals["games"]).rename("hero_tier_rate")
     rates = rates.join(hero_rate, on=["tier", "hero_id"])
@@ -514,16 +598,18 @@ def model_figure(metrics):
     """Plot the test-set AUC of every model for both learners."""
     fig, ax = plt.subplots(figsize=(8, 3.6))
     models = list(dict.fromkeys(metrics["model"]))
+    # The tree learner is XGBoost, or Spark GBT in older results/fallback
+    tree = "xgb" if (metrics["learner"] == "xgb").any() else "gbt"
     width = 0.38
     for offset, (learner, color) in zip((-width / 2, width / 2),
                                         [("logistic", BLUE),
-                                         ("gbt", ORANGE)]):
+                                         (tree, ORANGE)]):
         part = metrics[metrics["learner"] == learner].set_index("model")
         values = part.loc[models, "auc"]
         bars = ax.bar(np.arange(len(models)) + offset, values, width,
                       color=color, label={"logistic": "Logistic regression",
-                                          "gbt": "Gradient-boosted trees"}
-                      [learner])
+                                          "gbt": "Gradient-boosted trees",
+                                          "xgb": "XGBoost"}[learner])
         ax.bar_label(bars, fmt="%.3f", fontsize=8)
     ax.set_xticks(range(len(models)))
     ax.set_xticklabels(models, fontsize=8.5)
@@ -538,7 +624,8 @@ def importance_figure(importances, names, top=15):
     """Plot the most important features of the full boosted-tree model."""
     best = importances.nlargest(top, "importance").iloc[::-1]
     fig, ax = plt.subplots(figsize=(8, 0.33 * top + 1))
-    colors = [RED if f.startswith("a_") else ORANGE if f == "souls_lead_6"
+    colors = [RED if f.startswith("a_")
+              else ORANGE if f.startswith("souls_lead")
               else BLUE if f.startswith("rank") else GREY
               for f in best["feature"]]
     ax.barh([readable_feature(f, names) for f in best["feature"]],

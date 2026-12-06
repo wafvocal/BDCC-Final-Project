@@ -1,10 +1,11 @@
-"""Early-game features for each player in each ranked match.
+"""Early-game features for each player in each Normal-mode match.
 
 Each row of ``match_player`` holds per-tick stats arrays (``stats.*``), the
 items a player bought or unlocked (``items.*``) and their deaths
-(``death_details.*``). Stats are running totals, so the value at the 6:00
-tick is everything the player did up to 6:00. Items and deaths carry exact
-game times and are cut at 8:00.
+(``death_details.*``). Stats are running totals, so the value at the early
+stats tick (``config.EARLY_TICK_S``, default 6:00) is everything the player
+did up to then. Items and deaths carry exact game times and are cut at
+``config.EARLY_EVENT_S`` (default 8:00).
 """
 import itertools
 
@@ -14,7 +15,7 @@ from . import config
 from .prepare import col
 
 
-# Stats read at the 6:00 tick
+# Stats read at the early stats tick
 TICK_STATS = [
     "net_worth", "gold_lane_creep", "gold_lane_creep_orbs",
     "gold_neutral_creep", "gold_neutral_creep_orbs",
@@ -38,8 +39,8 @@ map_lookup = getattr(F, "try_element_at", F.element_at)
 
 
 def ranked_filter():
-    """Condition for rows from ranked matches in the Normal game mode."""
-    return ((F.col("match_mode") == "Ranked")
+    """Condition for ranked and unranked matches in the Normal game mode."""
+    return ((F.col("match_mode").isin("Ranked", "Unranked"))
             & (F.col("game_mode") == "Normal"))
 
 
@@ -56,13 +57,13 @@ def safe_div(numerator, denominator):
 
 
 def tick_value(name):
-    """Read a stats array at the 6:00 tick (null if there is no tick)."""
+    """Read a stats array at the early tick (null if there is no tick)."""
     return F.when(F.col("tick_pos") > 0,
                   F.element_at(col(f"stats.{name}"), F.col("tick_pos")))
 
 
 def item_columns(shop):
-    """Item-build features from shop purchases made by 8:00.
+    """Item-build features from shop purchases up to the early cutoff.
 
     ``shop`` maps item ID to (slot, cost) for shop items only, so ability
     unlocks recorded in the same arrays are skipped.
@@ -79,6 +80,7 @@ def item_columns(shop):
     def spend(slot=None):
         """Total cost of early shop items, optionally for one slot only."""
         def add(total, e):
+            """Fold one early purchase into the running total."""
             cost = map_lookup(costs, e["id"]).cast("long")
             if slot is None:
                 return total + cost
@@ -112,17 +114,20 @@ def death_columns():
 
 
 def build_players(raw, shop):
-    """One row per player in each ranked match, with flags and features.
+    """One row per player in each Normal-mode match, with flags and features.
 
+    ``ranked`` marks ranked matches; the rank columns are null for unranked
+    ones.
     The flags (``decisive``, ``scored``, ``abandoned``, ``has_early_tick``)
     are kept so ``prepare.filter_funnel`` can count what each filter drops.
     """
-    ranked = (raw.filter(ranked_filter())
+    normal = (raw.filter(ranked_filter())
               .withColumn("tick_pos",
                           F.array_position(col("stats.time_stamp_s"),
                                            config.EARLY_TICK_S).cast("int")))
-    base = ranked.select(
+    base = normal.select(
         *KEYS,
+        (F.col("match_mode") == "Ranked").alias("ranked"),
         col("player_rank_initial_flat_progress").alias("rank_flat"),
         col("player_rank_initial_display_rank").alias("rank_display"),
         ((F.col("match_outcome") == "TeamWin")
@@ -147,10 +152,11 @@ def build_players(raw, shop):
               + F.col("s_neutral_damage") + F.col("s_boss_damage"))
     support = F.col("s_teammate_healing") + F.col("s_teammate_barriering")
     return base.select(
-        *KEYS, "rank_flat", "rank_display", "decisive", "scored",
+        *KEYS, F.to_date("start_time").alias("match_day"),
+        "ranked", "rank_flat", "rank_display", "decisive", "scored",
         "abandoned", "has_early_tick", "death_t", "death_x", "death_y",
         "early_items", "early_spend",
-        F.col("s_net_worth").alias("net_worth_6"),
+        F.col("s_net_worth").alias("net_worth_early"),
         (F.col("s_net_worth") / minutes).alias("souls_per_min"),
         safe_div(lane, sourced).alias("lane_share"),
         safe_div(jungle, sourced).alias("jungle_share"),
