@@ -1,18 +1,26 @@
-# Does Playstyle Win Games?
+# Fighting for Souls: Early-Game Playstyle Archetypes and Win Prediction in Ranked *Deadlock*
 
-Clustering player archetypes and predicting match outcomes in *Deadlock*, with Apache Spark on AWS EMR. BDCC final project.
+Clustering each hero's early-game playstyles and testing whether they predict ranked match results, with Apache Spark on Amazon EMR. BDCC final project.
 
-## Questions
+## Question
 
-1. Do distinct playstyle archetypes exist within each hero, and what do they look like?
-2. Do archetypes win at different rates, and does archetype predict the match result beyond hero and rank?
-3. Which features (hero, rank, team composition, or playstyle) best predict who wins?
+Within the same hero, does a player's early-game playstyle predict winning a ranked *Deadlock* match beyond hero choice, rank and the team's 6:00 soul lead? Three steps:
+
+1. Do distinct early-game archetypes exist within each hero, and what do they look like?
+2. Does each archetype win more or less often than its own hero's average player?
+3. Do archetypes improve a match-outcome model that already knows the heroes, bans, ranks and the 6:00 soul lead?
+
+## Findings
+
+- 42 of the 44 heroes split into a Laner and a Fighter archetype, but the split is a continuum rather than separate types (only marginally more distinct than cuts of cluster-free data).
+- Fighter archetypes win 3.8 percentage points more often than their hero's average player and Laners 2.2 points less, at every rank; the gap tracks early souls per minute (r = 0.98) more closely than fighting (r = 0.95).
+- Archetypes raise test AUC by 0.031 over heroes, bans and ranks, but by only 0.0008 once the 6:00 soul lead is known: playstyle's link to winning is largely shared with the early economy.
 
 ## Data
 
 - **Source:** Deadlock API public data lake, `match_player` table ([data.deadlock-api.com](https://data.deadlock-api.com); table listing at [deadlock-api.com/data-dumps](https://deadlock-api.com/data-dumps)).
 - **Full table:** 2,239 Parquet files, 595.2M player-match rows, 847.6 GB (manifest v1908, 2026-11-30; the proposal quoted v1801: 2,106 files, 745 GB).
-- **Our raw data:** the newest 162 base files, 60.1 GB, 38.7M player rows, matches from 2026-11-13 to 2026-11-30, in `s3://bdcc-kpande-final-bsdsba2028/raw/match_player/` (private, us-east-1). `scripts/copy_to_s3.py` copied them, and `docs/raw_file_list.json` lists every file.
+- **Our raw data:** the newest 162 base files, 60.1 GB, 38.7M player rows, matches from 2026-11-13 to 2026-11-30, in `s3://<bucket>/raw/match_player/` (private, us-east-1). `scripts/copy_to_s3.py` copied them, and `docs/raw_file_list.json` lists every file.
 - **What we analyze:** ranked matches only, 14.0% of the rows (5.4M rows, 451,920 matches; Section 4 of `main.ipynb`).
 - **One row:** one player in one match, with hero, rank, outcome, per-tick stat arrays (net worth, damage, healing, farming), item purchases, objectives and death positions.
 - Clustering uses only the first ~8 minutes of each match, so the outcome can't leak into the archetypes. Stat ticks are 3 minutes apart early on, so in practice that means the 6:00 snapshot plus exact item and death times.
@@ -29,13 +37,13 @@ Clustering player archetypes and predicting match outcomes in *Deadlock*, with A
    4. cluster each hero's players with K-means, choosing k (2 to 6) by silhouette and half-sample stability, with a Gaussian mixture as a check (`archetypes.py`);
    5. compute win and pick rates per hero, archetype and rank tier with Wilson 95% intervals (`outcomes.py`);
    6. fit match-outcome models A to D (logistic regression and gradient-boosted trees) with and without archetypes (`predict.py`).
-3. **Report** (`main.ipynb`, on Jojie): reads the results from S3, adds bootstrap intervals, UMAP + HDBSCAN and SHAP, and draws every figure (`deadlock_playstyle/report.py`).
+3. **Report** (`main.ipynb`, on Jojie): reads the results from S3, adds bootstrap intervals, UMAP + HDBSCAN and SHAP, and draws every figure and table (`deadlock_playstyle/figures.py`, `tables.py` and `summaries.py`).
 
 ## Layout
 
 ```text
 main.ipynb                  the technical report (run on Jojie; main.html is its export)
-deadlock_playstyle/         the pipeline package, one module per stage, plus report.py for the figures
+deadlock_playstyle/         the pipeline package, one module per stage, plus the report modules (figures, tables, summaries)
 scripts/run_pipeline.py     the Spark job (local mode on Jojie for tests, or on EMR)
 scripts/emr_step.sh         runs the copy or the pipeline as an EMR step
 scripts/copy_to_s3.py       copies the raw files from the data lake to S3
@@ -50,15 +58,15 @@ docs/screenshots/           the S3 listing and EMR Instances-tab screenshots
 ## Running it again
 
 1. On Jojie, from the repo root: `python scripts/fetch_assets.py`, then
-   `aws s3 cp data/assets s3://bdcc-kpande-final-bsdsba2028/assets --recursive` and
-   `aws s3 sync deadlock_playstyle s3://bdcc-kpande-final-bsdsba2028/code/deadlock_playstyle --exclude "__pycache__/*"`,
-   `aws s3 sync scripts s3://bdcc-kpande-final-bsdsba2028/code/scripts`,
-   `aws s3 cp docs/raw_file_list.json s3://bdcc-kpande-final-bsdsba2028/code/docs/raw_file_list.json`.
+   `aws s3 cp data/assets s3://<bucket>/assets --recursive` and
+   `aws s3 sync deadlock_playstyle s3://<bucket>/code/deadlock_playstyle --exclude "__pycache__/*"`,
+   `aws s3 sync scripts s3://<bucket>/code/scripts`,
+   `aws s3 cp docs/raw_file_list.json s3://<bucket>/code/docs/raw_file_list.json`.
 2. Clone the `bdcc-final-project` EMR cluster (emr-spark-8.1.0, 1 primary + 3 core m5.xlarge). Its instance role has the inline policy `bdcc-final-project-bucket-rw` (read and write on this bucket only).
 3. Add *Custom JAR* steps with JAR `command-runner.jar` and arguments
-   `bash -c "aws s3 cp s3://bdcc-kpande-final-bsdsba2028/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh copy"`
+   `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh s3://<bucket> copy"`
    (skips files already in S3), then the same with `pipeline` instead of `copy`. Step logs go to `s3://aws-logs-<account-id>-us-east-1/elasticmapreduce/<cluster-id>/steps/`.
-4. Open `main.ipynb` on Jojie and run all cells; the first cell copies `results/full` and, if missing, the asset lists from S3 into `data/`.
+4. Install the packages in `requirements.txt` (`pip install -r requirements.txt`; the notebook needs no Spark or Java), then open `main.ipynb` on Jojie and run all cells. The notebook reads the results from `data/results/full` and the asset lists from `data/assets` (both ignored by git), or from the folders named by `REPORT_RESULTS` and `REPORT_ASSETS`. If they are missing, it copies them from the bucket named by `REPORT_BUCKET` (for example `REPORT_BUCKET=s3://<bucket>`, set before starting Jupyter or with `%env` in a cell above the setup cell), or copy them once in a terminal: `aws s3 sync s3://<bucket>/results/full data/results/full --exclude "assignments/*"` and `aws s3 sync s3://<bucket>/assets data/assets`. `<bucket>` stands for the team's S3 bucket. Its name is shared within the team rather than written in the repository, because it contains a username and the submission must be anonymous.
 
 Groupmates: the bucket lets your own AWS account read `results/`, `code/` and `assets/`. Run `aws configure` with your own keys on Jojie once, then step 4 works as is.
 
@@ -76,7 +84,7 @@ To test changes without EMR, run the job on the sample file on Jojie:
 - [x] Screenshot of `aws s3 ls --human-readable --summarize --recursive` on the raw input data (`docs/screenshots/raw_data_listing.png`; no `--no-sign-request` because the bucket is private)
 - [x] Screenshot of the **Instances** tab of the EMR cluster detail page (`docs/screenshots/emr_instances_tab.png`)
 - [x] All relevant files included, except data files (code, `main.ipynb`, `main.html`, figures, screenshots; data stays in S3)
-- [ ] Anonymity: the rubric lists it under compliance, so confirm with the prof what it covers before putting names anywhere (the report has no names, but the S3 bucket name contains a username)
+- [x] Anonymity: no names in the report, its outputs or the repository; the S3 bucket name (which contains a username) is replaced by `<bucket>` everywhere, including the Figure 1 screenshot. Still confirm with the prof whether the private bucket itself is a concern.
 
 **Report** (items the rubric checks explicitly):
 

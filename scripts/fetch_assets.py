@@ -4,7 +4,7 @@ The EMR job reads these JSON files from S3 instead of calling the API, so
 the cluster does not need the API to be reachable. Run on Jojie from the
 repo root:
     python scripts/fetch_assets.py
-    aws s3 cp data/assets s3://bdcc-kpande-final-bsdsba2028/assets \
+    aws s3 cp data/assets s3://<bucket>/assets \
         --recursive
 """
 import json
