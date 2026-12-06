@@ -18,6 +18,7 @@
 #   EARLY_TICK_S   stats snapshot in seconds (default 360, i.e. 6:00)
 #   EARLY_EVENT_S  items and deaths cutoff in seconds (default 480, i.e. 8:00)
 #   MIN_EXECUTORS  executors kept for the whole run (default 15, one per core node)
+#   DRIVER_MEMORY  Spark driver heap for the pipeline (default 6g)
 #
 # The project code is read from s3://BUCKET/code/,
 # so upload the repo's deadlock_playstyle/, scripts/ and docs/ folders there
@@ -35,6 +36,8 @@ RESULTS_NAME="${RESULTS_NAME:-full}"
 INPUT_PREFIX="${INPUT_PREFIX:-raw/match_player/}"
 # One executor per core node (15 core m5.xlarge)
 MIN_EXECUTORS="${MIN_EXECUTORS:-15}"
+# Spark driver heap on the 16 GB primary (shared with the node's services)
+DRIVER_MEMORY="${DRIVER_MEMORY:-6g}"
 # Exported so config.py reads them in the Spark driver
 export EARLY_TICK_S="${EARLY_TICK_S:-360}"
 export EARLY_EVENT_S="${EARLY_EVENT_S:-480}"
@@ -88,7 +91,7 @@ case "$STAGE" in
     trap 'kill $MEMLOG 2>/dev/null' EXIT
     # Keep an executor on every core node even when the input is small
     # (dynamic allocation otherwise releases idle executors)
-    spark-submit --deploy-mode client --driver-memory 6g \
+    spark-submit --deploy-mode client --driver-memory "$DRIVER_MEMORY" \
       --conf spark.dynamicAllocation.minExecutors="$MIN_EXECUTORS" \
       --conf spark.dynamicAllocation.initialExecutors="$MIN_EXECUTORS" \
       scripts/run_pipeline.py \

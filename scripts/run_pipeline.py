@@ -101,6 +101,9 @@ def parse_args():
                              "memory)")
     parser.add_argument("--permute", action="store_true",
                         help="grouped permutation importance (B and D)")
+    parser.add_argument("--no-spark-permute", action="store_true",
+                        help="with --permute, permute only the XGBoost "
+                        "models (the Spark permutation is heavy on the driver)")
     parser.add_argument("--models-only", action="store_true",
                         help="rebuild the features, reuse the archetype "
                         "assignments already in --output, and run only "
@@ -339,7 +342,8 @@ def predict_stage(spark, labeled, args):
         table, args.gbt_iterations, log=log, tune=args.tune,
         split=args.split, parallelism=args.cv_parallelism,
         permute=args.permute, tune_rows=args.tune_rows,
-        xgb_max_train=args.xgb_max_train)
+        xgb_max_train=args.xgb_max_train,
+        permute_spark=not args.no_spark_permute)
     for name in ("metrics", "importances", "coefficients", "predictions",
                  "predictions_long"):
         save_json(spark, result[name], f"{args.output}/model_{name}")

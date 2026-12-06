@@ -449,7 +449,8 @@ def run_spark(name, learner, columns, parts, groups, data, tune, permute,
 
 def evaluate_models(table, gbt_iterations=40, log=print, tune=False,
                     split="random", parallelism=1, permute=False,
-                    tune_rows=TUNE_ROWS, xgb_max_train=XGB_MAX_TRAIN):
+                    tune_rows=TUNE_ROWS, xgb_max_train=XGB_MAX_TRAIN,
+                    permute_spark=True):
     """Fit every model on one train/test split and compare them.
 
     Learners are logistic regression (Spark) and XGBoost (driver, Python
@@ -500,7 +501,8 @@ def evaluate_models(table, gbt_iterations=40, log=print, tune=False,
         columns = [c for part in parts for c in groups[part]]
         full = model_name.startswith("D")
         for learner_name, learner in learner_set.items():
-            do_perm = permute and model_name[0] in PERMUTATION_MODELS
+            do_perm = (permute and model_name[0] in PERMUTATION_MODELS
+                       and (learner_name == "xgb" or permute_spark))
             if learner_name == "xgb":
                 out = run_xgb(columns, parts, groups, xdata, tune, do_perm,
                               full)
