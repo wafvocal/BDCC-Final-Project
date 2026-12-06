@@ -9,6 +9,7 @@
 #   pipeline  run the Spark pipeline over the raw files in S3
 #   probe     parse one replay and print the parser's API
 #   replays   download and parse a replay sample (run_replays.py)
+#   replays-spark  the same on every core node (run_replays_spark.py)
 # Anything after the stage is passed on to the script (copy_to_s3.py or
 # run_pipeline.py). Environment variables read here (set them inline, e.g.
 # bash -c "RESULTS_NAME=w540 EARLY_TICK_S=540 EARLY_EVENT_S=540 bash ..."):
@@ -25,7 +26,7 @@ set -euo pipefail
 
 BUCKET="${1:-}"
 if [[ "$BUCKET" != s3://* ]]; then
-  echo "usage: emr_step.sh s3://BUCKET copy|pipeline|probe|replays [options]" >&2
+  echo "usage: emr_step.sh s3://BUCKET copy|pipeline|probe|replays|replays-spark [options]" >&2
   exit 2
 fi
 BUCKET="${BUCKET%/}"
@@ -112,8 +113,35 @@ case "$STAGE" in
       python3.11 scripts/run_replays.py "$@"
     fi
     ;;
+  replays-spark)
+    # Same as "replays", but every core node parses matches (see
+    # run_replays_spark.py). The parser and its packages are installed once
+    # here into a folder that is shipped to the executors as an archive,
+    # for the Python 3.11 that Spark runs on every node
+    PY="$( (set +eu; . /etc/spark/conf/spark-env.sh >/dev/null 2>&1
+            echo "${PYSPARK_DRIVER_PYTHON:-${PYSPARK_PYTHON:-}}") )"
+    PY="$(command -v "${PY:-python3.11}")"
+    echo "spark python: $PY ($("$PY" --version 2>&1))"
+    PKGS=/home/hadoop/replay_pkgs
+    rm -rf "$PKGS" "$PKGS.tgz"
+    "$PY" -m pip install --quiet --target "$PKGS" boon-deadlock pandas \
+      pyarrow numpy fsspec aiohttp zstandard
+    tar czf "$PKGS.tgz" -C "$PKGS" .
+    # Each match runs in its own child process (~2 GB) outside the JVM, so
+    # keep the JVM small and leave room in the container for the children
+    TASK_CPUS="${REPLAY_TASK_CPUS:-2}"
+    PYTHONPATH="$PKGS" spark-submit --deploy-mode client --driver-memory 2g \
+      --archives "$PKGS.tgz#replay_pkgs" \
+      --conf spark.dynamicAllocation.minExecutors="$MIN_EXECUTORS" \
+      --conf spark.dynamicAllocation.initialExecutors="$MIN_EXECUTORS" \
+      --conf spark.executor.cores=4 --conf spark.task.cpus="$TASK_CPUS" \
+      --conf spark.executor.memory=2g \
+      --conf spark.executor.memoryOverhead=8g \
+      --conf spark.task.maxFailures=2 \
+      scripts/run_replays_spark.py "$@"
+    ;;
   *)
-    echo "usage: emr_step.sh s3://BUCKET copy|pipeline|probe|replays [options]" >&2
+    echo "usage: emr_step.sh s3://BUCKET copy|pipeline|probe|replays|replays-spark [options]" >&2
     exit 2
     ;;
 esac
