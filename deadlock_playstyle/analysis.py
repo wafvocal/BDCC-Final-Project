@@ -617,7 +617,7 @@ class ShapResult(NamedTuple):
 
 
 def shap_summary(results, names: dict, rows: int = 5000) -> ShapResult:
-    """SHAP values of the full boosted-tree model on test matches.
+    """SHAP values (log-odds) of the full boosted-tree model on test matches.
 
     The saved Spark model is read directly from its files, so neither Spark
     nor Java is needed. ``shares`` sums the mean absolute SHAP value of each
@@ -628,7 +628,9 @@ def shap_summary(results, names: dict, rows: int = 5000) -> ShapResult:
     columns, model = load_spark_gbt(Path(results) / "models" / "gbt_full")
     test = report.load_parquet(results, "test_sample")
     x_test = test[columns].to_numpy(dtype=float)[:rows]
-    values = shap.TreeExplainer(model).shap_values(x_test)
+    # TreeExplainer explains Spark's raw margin, which is half the
+    # log-odds of a Team 0 win, so double it
+    values = 2 * shap.TreeExplainer(model).shap_values(x_test)
     mean_abs = pd.Series(np.abs(values).mean(axis=0), index=columns)
     return ShapResult(values, x_test,
                       [report.readable_feature(f, names) for f in columns],
