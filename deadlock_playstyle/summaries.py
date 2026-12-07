@@ -30,8 +30,8 @@ def two_styles(named: pd.DataFrame) -> list[str]:
     styles_of = named.groupby("hero_id")["style"].agg(set)
     both = styles_of.map(lambda s: {"Laner", "Fighter"} <= s).sum()
     return [
-        f"{len(pairs)} heroes have exactly one Laner and one Fighter "
-        f"archetype. Laner share of players: "
+        f"{len(pairs)} heroes split into just one Laner and one Fighter "
+        f"archetype (k = 2). Laner share of players: "
         f"{pairs['Laner share'].min():.0%} to "
         f"{pairs['Laner share'].max():.0%}; Laner lane-share z: "
         f"{pairs['Laner z_lane_share'].min():+.2f} to "

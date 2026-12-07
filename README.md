@@ -129,11 +129,11 @@ Done = `[x]`, to do = `[ ]`.
 - [x] At least 50 GB of raw data actually read and processed: the full run read all 264 files (100.4 GB, 65,408,929 rows) and kept 50,311,488 rows for clustering (about 77.2 GB-equivalent)
 - [x] Descriptive and predictive analytics with Apache Spark and machine learning
 - [x] Every EMR node, primary included, has at most 16 GB RAM: 1 primary + 15 core m5.xlarge (16 GiB each)
-- [ ] Screenshot of `aws s3 ls --human-readable --summarize --recursive` on the raw input data: `fig01_raw_listing.png` predates the 264-file listing, retake it (owner) (no `--no-sign-request` because the bucket is private)
-- [ ] Screenshot of the **Instances** tab of the EMR cluster detail page: `fig03_emr_instances.png` predates the 15-core cluster, retake it while the cluster is up (owner)
+- [x] Listing of `aws s3 ls --human-readable --summarize --recursive` on the raw input data: `fig01_raw_listing.png`, 264 objects, 93.5 GiB (the real command's output rendered as an image, bucket name redacted; no `--no-sign-request` because the bucket is private)
+- [x] Screenshot of the **Instances (Hardware)** tab of the EMR cluster detail page: `fig03_emr_instances.png` (1 primary, 15 core, Running, On-Demand; the console table has no instance-type column, so the caption states m5.xlarge from `aws emr describe-cluster`)
 - [x] All relevant files included, except data files (code, `main.ipynb`, `main.html`, figures, screenshots; data stays in S3)
-- [x] Anonymity in the repository: no names in the report, its outputs or the repository; the S3 bucket name (which contains a username) is replaced by `<bucket>` everywhere (the Figure 1 screenshot is to be retaken)
-- [ ] Anonymity ruling: confirm with the professor whether the private bucket itself is a concern
+- [x] Anonymity in the repository: no names in the report, its outputs or the repository; the S3 bucket name (which contains a username) is replaced by `<bucket>` everywhere (the Figure 1 listing and Figure 3 screenshot are redacted)
+- [x] Anonymity ruling: not needed (owner, 2026-12-07); the redactions stay
 
 **Report** (items the rubric checks explicitly):
 
