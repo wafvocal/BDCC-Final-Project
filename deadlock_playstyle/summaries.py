@@ -162,3 +162,77 @@ def test_balance(predictions: pd.DataFrame) -> list[str]:
 def run_log(log: dict) -> list[str]:
     """Spark version and the pipeline's own log lines."""
     return [f"Spark {log['spark_version']}", *log["log"]]
+
+
+# ------------------------------------------------- final-run additions
+def pooled_verdict(pooled: dict) -> list[str]:
+    """The pooled clustering's size, k, verdict and HDBSCAN clusters."""
+    summary = pooled["summary"]
+    return [f"k = {summary['chosen_k']}, {summary['rows']:,} players, "
+            f"{summary['heroes']} heroes; verdict: {summary['verdict']}; "
+            f"HDBSCAN clusters: {summary['agreement']['hdbscan_clusters']}"]
+
+
+def significant_gaps(gaps: pd.DataFrame) -> list[str]:
+    """How many ranked archetype gaps are significant (clustered, FDR)."""
+    ranked = analysis.ranked_gaps(gaps)
+    return [f"Archetypes with a significant gap (match-clustered 95% "
+            f"interval and FDR q < 0.05): "
+            f"{analysis.significant_gaps(ranked).sum()} of {len(ranked)}"]
+
+
+def chance(predictions: pd.DataFrame, metrics: pd.DataFrame) -> list[str]:
+    """The proportional chance criterion and each model's accuracy."""
+    result = analysis.chance_criterion(predictions, metrics)
+    lines = [f"Team 0 wins {result.share:.2%} of {result.matches:,} test "
+             f"matches: PCC = {result.pcc:.4f}, 1.25 x PCC = "
+             f"{result.bar:.4f}"]
+    for row in result.models.itertuples():
+        verdict = "clears" if row.clears else "below"
+        lines.append(f"  {row.model.split(':')[0]} {row.learner:8s} accuracy "
+                     f"{row.accuracy:.2%}  {verdict} the bar (margin "
+                     f"{100 * (row.accuracy - result.bar):+.2f} points)")
+    return lines
+
+
+def location_differences(location: pd.DataFrame) -> list[str]:
+    """Fighter and Jungler minus Laner, pooled over heroes, with CIs."""
+    diff = location[(location["hero_id"].astype(str) == "all")
+                    & (location["scheme"] == "archetype")
+                    & location["archetype"].isin(["Fighter - Laner",
+                                                  "Jungler - Laner"])]
+    return ["Differences between archetypes (mean, 95% interval):"] + [
+        f"  {r.archetype:16s} {r.metric:12s} {r.mean:+10.3f} "
+        f"[{r.ci_lo:+.3f}, {r.ci_hi:+.3f}]" for r in diff.itertuples()]
+
+
+def window_k(k_both: pd.DataFrame) -> list[str]:
+    """Number of archetypes per hero at 6:00 and at 9:00."""
+    return [
+        "Heroes by number of archetypes, 6:00: "
+        f"{k_both['k6'].value_counts().sort_index().to_dict()} | 9:00: "
+        f"{k_both['k9'].value_counts().sort_index().to_dict()}",
+        f"Same k at 6:00 and 9:00 for {(k_both.k6 == k_both.k9).sum()} of "
+        f"{len(k_both)} heroes",
+        "Rows: k at 6:00, columns: k at 9:00",
+        pd.crosstab(k_both["k6"], k_both["k9"]).to_string()]
+
+
+def window_gaps(label: str, gaps: analysis.StyleGaps) -> list[str]:
+    """Ranked gaps by playstyle for one window (6:00 or 9:00)."""
+    styles = "; ".join(f"{r.style} {100 * r.gap:+.1f} "
+                       f"({r.significant}/{r.archetypes})"
+                       for r in gaps.by_style.itertuples())
+    return [f"{label}: ranked archetype gaps (games-weighted mean, points; "
+            f"significant/archetypes): {styles}",
+            f"      most aggressive archetype beats its hero in "
+            f"{gaps.aggressive_beats} of {gaps.heroes} heroes; "
+            f"{gaps.significant} of {gaps.archetypes} archetypes "
+            "significant"]
+
+
+def window_permutation(permutation: pd.DataFrame) -> list[str]:
+    """XGBoost permutation importance of the 9:00 run (AUC drop)."""
+    return ["Permutation importance at 9:00 (XGBoost only; AUC drop)",
+            permutation.pivot_table(index="group", columns="model",
+                                    values="auc_drop").round(4).to_string()]

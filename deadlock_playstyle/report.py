@@ -67,6 +67,74 @@ def load_parquet(results, name):
     return pd.read_parquet(Path(results, name))
 
 
+def load_pooled(results):
+    """The outputs of ``scripts/pooled_analysis.py``, or None if missing.
+
+    Returns a dict with ``summary`` (the JSON verdict), ``nulls``
+    (``pooled_null_comparison.csv``) and ``pca`` (``pca_variance.csv``).
+    """
+    folder = Path(results, "pooled_analysis")
+    if not (folder / "summary.json").exists():
+        print("<TBD: pooled_analysis/ (scripts/pooled_analysis.py) "
+              "not produced yet>")
+        return None
+    return {"summary": json.loads((folder / "summary.json").read_text()),
+            "nulls": pd.read_csv(folder / "pooled_null_comparison.csv"),
+            "pca": pd.read_csv(folder / "pca_variance.csv")}
+
+
+def load_location(results):
+    """``location_check.csv`` of ``scripts/verify_location.py``, or None."""
+    path = Path(results, "location_check.csv")
+    if not path.exists():
+        print("<TBD: location_check.csv (scripts/verify_location.py) "
+              "not produced yet>")
+        return None
+    return pd.read_csv(path)
+
+
+def replay_players(results, named):
+    """Archetype and playstyle of every player in the replayed matches.
+
+    Joins the replay players (``replays/positions.parquet``) to their
+    per-hero archetype assignments on ``(match_id, hero_id)`` and names
+    the archetypes. The assignments are large and stay in S3 by default,
+    so the result is cached in ``replays/players.parquet``; returns None
+    when neither the cache nor the assignments are available.
+    """
+    cache = Path(results, "replays", "players.parquet")
+    if cache.exists():
+        return pd.read_parquet(cache)
+    folder = Path(results, "assignments")
+    if not folder.exists():
+        print("<TBD: replays/players.parquet needs results/full/assignments>")
+        return None
+    key = ["match_id", "hero_id"]
+    players = pd.read_parquet(Path(results, "replays", "positions.parquet"),
+                              columns=key).drop_duplicates()
+    assigned = pd.read_parquet(
+        folder, columns=["match_id", "archetype"] + ["hero_id"],
+        filters=[("match_id", "in", players["match_id"].unique().tolist())])
+    assigned["hero_id"] = assigned["hero_id"].astype("int64")
+    out = (players.merge(assigned, on=key, how="inner")
+           .merge(named[["hero_id", "archetype", "style"]],
+                  on=["hero_id", "archetype"], how="left"))
+    out.to_parquet(cache, index=False)
+    return out
+
+
+def replay_positions(results, players):
+    """Replay positions while alive, with ``t`` and each player's style.
+
+    ``players`` is the output of ``replay_players``.
+    """
+    positions = pd.read_parquet(Path(results, "replays", "positions.parquet"))
+    positions = positions[positions["alive"].astype(bool)].rename(
+        columns={"game_time_s": "t"})
+    return positions.merge(players[["match_id", "hero_id", "style"]],
+                           on=["match_id", "hero_id"])
+
+
 def hero_names(assets_dir):
     """Map hero ID to hero name from the saved heroes asset list."""
     heroes = json.loads(Path(assets_dir, "heroes.json").read_text())

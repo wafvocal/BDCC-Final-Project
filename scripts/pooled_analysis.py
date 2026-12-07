@@ -309,57 +309,22 @@ def profiles(Z, labels, frame, features):
     return out.reset_index()
 
 
-def plot_nulls(store, ks, path):
-    """Histogram of null silhouettes with the real value marked."""
+def save_figures(null_table, pca, k, fig_dir):
+    """Draw Figures 9 and 10 with the report's figure module and style.
+
+    The notebook draws the same figures from the saved CSV files; this
+    is for a quick look right after a run.
+    """
     import matplotlib
     matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    names = ["gaussian", "permutation", "copula"]
-    fig, axes = plt.subplots(len(ks), 3, figsize=(11, 3 * len(ks)),
-                             squeeze=False)
-    for i, k in enumerate(ks):
-        for j, name in enumerate(names):
-            real, nulls = store[(k, name)]
-            ax = axes[i][j]
-            ax.hist(nulls, bins=20, color="#9aa5b1")
-            ax.axvline(np.percentile(nulls, 95), color="#555", ls="--",
-                       label="null 95th pct")
-            ax.axvline(real, color="#c0392b", lw=2, label="real")
-            ax.set_title(f"k={k}, {name} null", fontsize=10)
-            ax.set_xlabel("silhouette")
-            for side in ("top", "right"):
-                ax.spines[side].set_visible(False)
-    axes[0][0].legend(frameon=False, fontsize=8)
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-
-
-def plot_pca(pca, path):
-    """Bar chart of PC1 and PC2 variance share by hero."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    heroes = pca[pca["hero_id"] != "pooled"].sort_values("pc1")
-    pooled = pca[pca["hero_id"] == "pooled"].iloc[0]
-    x = np.arange(len(heroes))
-    fig, ax = plt.subplots(figsize=(11, 4))
-    ax.bar(x, heroes["pc1"], color="#2c7fb8", label="PC1")
-    ax.bar(x, heroes["pc2"], bottom=heroes["pc1"], color="#a6cee3",
-           label="PC2")
-    ax.axhline(pooled["pc1"], color="#c0392b", ls="--",
-               label=f"pooled PC1 ({pooled['pc1']:.2f})")
-    ax.set_xticks(x)
-    ax.set_xticklabels(heroes["hero_id"].astype(str), rotation=90,
-                       fontsize=7)
-    ax.set_xlabel("hero_id")
-    ax.set_ylabel("share of variance")
-    ax.legend(frameon=False)
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
+    from deadlock_playstyle import figures, report
+    figures.use_report_style()
+    names = report.hero_names(ROOT / "data" / "assets")
+    for fig, name in [(figures.pooled_null_figure(null_table, k),
+                       "fig09_pooled_null"),
+                      (figures.pca_variance_figure(pca, names),
+                       "fig10_pooled_pca")]:
+        fig.savefig(fig_dir / f"{name}.png", bbox_inches="tight")
 
 
 def parse_args():
@@ -399,8 +364,8 @@ def main():
     say(f"chosen pooled k = {best_k}")
 
     ks = sorted({2, best_k})
-    null_table, store = pooled_nulls(Z, hero_groups, ks, args.repeats,
-                                     args.seed)
+    null_table, _ = pooled_nulls(Z, hero_groups, ks, args.repeats,
+                                 args.seed)
     null_table.to_csv(out / "pooled_null_comparison.csv", index=False)
 
     hero_nulls = per_hero_nulls(Z, heroes, hero_k, args.hero_repeats,
@@ -460,8 +425,7 @@ def main():
     if args.figures:
         fig_dir = Path(args.fig_dir) if args.fig_dir else ROOT / "figures"
         fig_dir.mkdir(parents=True, exist_ok=True)
-        plot_nulls(store, ks, fig_dir / "fig09_pooled_null.png")
-        plot_pca(pca, fig_dir / "fig10_pooled_pca.png")
+        save_figures(null_table, pca, best_k, fig_dir)
     say("done")
     print(json.dumps(summary, indent=2))
     print(null_table.to_string())

@@ -324,3 +324,117 @@ def shap_groups(shares: pd.DataFrame) -> Table:
     return Table(shares.rename(columns={
         "group": "Feature group", "share": "Share of mean |SHAP|"}),
         {"Share of mean |SHAP|": "{:.1%}"})
+
+
+# ------------------------------------------------- final-run additions
+def pooled_criteria(pooled: dict) -> Table:
+    """The pre-set existence criteria for shared playstyles (Table 18)."""
+    summary, nulls = pooled["summary"], pooled["nulls"]
+    agree = summary["agreement"]
+    nulls = nulls[nulls["k"] == summary["chosen_k"]]
+    rows = [{"Criterion": f"Silhouette above 95th percentile of {r.null} "
+                          "null", "Value": r.real, "Threshold": r.null_p95,
+             "Met": "yes" if r.exceeds_p95 else "no"}
+            for r in nulls.itertuples()]
+    for label, value, threshold in [
+            ("Half-sample ARI", summary["half_sample_ari"], 0.6),
+            ("ARI, K-means vs Gaussian mixture", agree["ari_kmeans_vs_gmm"],
+             0.5),
+            ("ARI, K-means vs HDBSCAN", agree["ari_kmeans_vs_hdbscan"],
+             0.5)]:
+        rows.append({"Criterion": label, "Value": value,
+                     "Threshold": threshold,
+                     "Met": "yes" if value >= threshold else "no"})
+    rows.append({"Criterion": "ARI, pooled vs per-hero archetypes "
+                              "(median over heroes)",
+                 "Value": agree["ari_pooled_vs_hero_archetype_median"],
+                 "Threshold": float("nan"), "Met": ""})
+    return Table(pd.DataFrame(rows), {"Value": "{:.3f}",
+                                      "Threshold": "{:.3f}"})
+
+
+def fight_control(control: pd.DataFrame) -> Table:
+    """Fight-score coefficient without and with the soul lead (Table 23)."""
+    return Table(control.rename(columns={
+        "model": "Model", "fight_score": "Fight-score coefficient",
+        "lead": "Soul-lead coefficient"}),
+        {"Fight-score coefficient": "{:+.4f}",
+         "Soul-lead coefficient": "{:+.2e}"})
+
+
+def queue_gaps(gaps: pd.DataFrame) -> Table:
+    """Per-hero gaps in ranked and unranked matches (Table 24)."""
+    return Table(analysis.queue_gaps(gaps),
+                 {"Archetypes": "{:.0f}", "Significant": "{:.0f}",
+                  "Significant and positive": "{:.0f}",
+                  "Median |gap|": "{:.2%}"})
+
+
+def shared_gaps(shared: pd.DataFrame) -> Table:
+    """Weighted gap of each pooled shared archetype (Table 25)."""
+    return Table(analysis.shared_gaps(shared).rename(columns={
+        "ranked": "Matches", "shared_archetype": "Shared archetype",
+        "games": "Games", "gap": "Weighted mean gap", "heroes": "Heroes"}),
+        {"Games": "{:,.0f}", "Weighted mean gap": "{:+.2%}",
+         "Heroes": "{:.0f}"})
+
+
+def paired_gains(paired: pd.DataFrame) -> Table:
+    """Paired bootstrap AUC differences against model A (Table 29)."""
+    return Table(paired, {c: "{:.4f}" for c in paired.columns
+                          if c not in ("base", "other")})
+
+
+def log_loss(metrics: pd.DataFrame) -> Table:
+    """AUC and log loss of every model and learner (Table 30)."""
+    return Table(metrics[["model", "learner", "auc", "log_loss"]].rename(
+        columns={"model": "Model", "learner": "Learner", "auc": "AUC",
+                 "log_loss": "Log loss"}),
+        {"AUC": "{:.4f}", "Log loss": "{:.4f}"})
+
+
+def permutation(permutation: pd.DataFrame) -> Table:
+    """Grouped permutation importance on the test matches (Table 33)."""
+    return Table(permutation.rename(columns={
+        "model": "Model", "learner": "Learner", "group": "Feature group",
+        "auc": "AUC", "auc_permuted": "AUC permuted",
+        "auc_drop": "AUC drop"}),
+        {"AUC": "{:.4f}", "AUC permuted": "{:.4f}", "AUC drop": "{:.4f}"})
+
+
+def location(location: pd.DataFrame) -> Table:
+    """Replay location metrics per archetype, all heroes (Table 34)."""
+    top = location[(location["hero_id"].astype(str) == "all")
+                   & (location["scheme"] == "archetype")
+                   & ~location["archetype"].astype(str).str.contains(" - ")]
+    return Table(top[["archetype", "metric", "n_players", "n_matches",
+                      "mean", "ci_lo", "ci_hi"]].rename(columns={
+                          "archetype": "Archetype", "metric": "Metric",
+                          "n_players": "Players", "n_matches": "Matches",
+                          "mean": "Mean", "ci_lo": "CI low",
+                          "ci_hi": "CI high"}),
+                 {"Players": "{:,.0f}", "Matches": "{:,.0f}",
+                  "Mean": "{:.3f}", "CI low": "{:.3f}", "CI high": "{:.3f}"})
+
+
+def window_models(metrics: pd.DataFrame, w_metrics: pd.DataFrame) -> Table:
+    """Every model at the 6:00 and the 9:00 window side by side (Table 35)."""
+    def by_letter(frame):
+        """Metrics keyed by model letter (A to E) instead of full name."""
+        out = frame[["model", "learner", "auc", "accuracy", "log_loss"]]
+        return out.assign(Model=out["model"].str[0]).drop(columns="model")
+    both = by_letter(metrics).merge(by_letter(w_metrics),
+                                    on=["Model", "learner"],
+                                    suffixes=(" 6:00", " 9:00"))
+    names = {"learner": "Learner"}
+    for window in ("6:00", "9:00"):
+        names.update({f"auc {window}": f"AUC {window}",
+                      f"accuracy {window}": f"Accuracy {window}",
+                      f"log_loss {window}": f"Log loss {window}"})
+    both = both.rename(columns=names)[
+        ["Model", "Learner", "AUC 6:00", "AUC 9:00", "Accuracy 6:00",
+         "Accuracy 9:00", "Log loss 6:00", "Log loss 9:00"]]
+    return Table(both, {c: ("{:.1%}" if c.startswith("Accuracy")
+                            else "{:.4f}")
+                        for c in both.columns if c not in ("Model",
+                                                           "Learner")})

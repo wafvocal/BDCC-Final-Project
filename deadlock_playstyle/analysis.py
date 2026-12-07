@@ -214,10 +214,12 @@ def cluster_null_test(sample: pd.DataFrame, k_of: pd.Series, names: dict,
     rng = np.random.default_rng(seed)
 
     def standardize(a):
+        """Z-scores per column; a constant column stays at zero."""
         spread = a.std(axis=0)
         return (a - a.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
 
     def silhouette(data, labels):
+        """Euclidean silhouette on a fixed-size random subsample."""
         return silhouette_score(data, labels, sample_size=silhouette_rows,
                                 random_state=seed)
 
@@ -684,3 +686,121 @@ def shap_summary(results, names: dict, rows: int = 5000) -> ShapResult:
     return ShapResult(values, x_test,
                       [report.readable_feature(f, names) for f in columns],
                       group_shares(mean_abs, "share"))
+
+
+# -------------------------------------------- clustered gaps and windows
+def significant_gaps(gaps: pd.DataFrame) -> pd.Series:
+    """Archetypes whose match-clustered 95% interval excludes zero.
+
+    With a q-value column (``q``, ``q_value`` or ``fdr_q``) the
+    Benjamini-Hochberg q must also be below 0.05.
+    """
+    flag = (gaps["gap_low"] > 0) | (gaps["gap_high"] < 0)
+    q_col = next((c for c in ("q", "q_value", "fdr_q") if c in gaps), None)
+    if q_col:
+        flag &= gaps[q_col] < 0.05
+    return flag
+
+
+def ranked_gaps(gaps: pd.DataFrame) -> pd.DataFrame:
+    """The ranked rows of ``archetype_gaps_cluster`` (the main sample)."""
+    if "ranked" not in gaps:
+        return gaps
+    return gaps[gaps["ranked"].astype(bool)]
+
+
+def queue_gaps(gaps: pd.DataFrame) -> pd.DataFrame:
+    """Significant and positive gaps in ranked and unranked matches."""
+    flagged = gaps.assign(
+        sig=significant_gaps(gaps), pos=gaps["gap"] > 0,
+        branch=gaps["ranked"].astype(bool).map(
+            {True: "Ranked (main)", False: "Unranked"}))
+    rows = []
+    for branch, group in flagged.groupby("branch"):
+        rows.append({"Matches": branch, "Archetypes": len(group),
+                     "Significant": int(group["sig"].sum()),
+                     "Significant and positive":
+                         int((group["sig"] & group["pos"]).sum()),
+                     "Median |gap|": group["gap"].abs().median()})
+    return pd.DataFrame(rows)
+
+
+def shared_gaps(shared: pd.DataFrame) -> pd.DataFrame:
+    """Games-weighted mean gap of each pooled shared archetype."""
+    group = ["ranked"] if "ranked" in shared else []
+    rows = []
+    for keys, part in shared.groupby(group + ["shared_archetype"]):
+        keys = keys if isinstance(keys, tuple) else (keys,)
+        row = dict(zip(group + ["shared_archetype"], keys))
+        row.update({"games": part["games"].sum(),
+                    "gap": np.average(part["gap"], weights=part["games"]),
+                    "heroes": part["hero_id"].nunique()})
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    if "ranked" in out:
+        out["ranked"] = out["ranked"].map({True: "Ranked",
+                                           False: "Unranked"})
+    return out
+
+
+class ChanceCriterion(NamedTuple):
+    """Proportional chance criterion of a test set and each model's verdict.
+
+    ``share`` is the share of Team 0 wins p, ``pcc`` = p^2 + (1 - p)^2,
+    ``bar`` = 1.25 x PCC, and ``models`` has each model's accuracy and
+    whether it reaches the bar.
+    """
+
+    share: float
+    matches: int
+    pcc: float
+    bar: float
+    models: pd.DataFrame
+
+
+def chance_criterion(predictions: pd.DataFrame, metrics: pd.DataFrame
+                     ) -> ChanceCriterion:
+    """PCC from the test labels and the 1.25 x PCC accuracy bar."""
+    p = predictions["label"].mean()
+    pcc = p ** 2 + (1 - p) ** 2
+    bar = 1.25 * pcc
+    models = metrics[["model", "learner", "accuracy"]].copy()
+    models["clears"] = models["accuracy"] >= bar
+    return ChanceCriterion(p, len(predictions), pcc, bar, models)
+
+
+def window_k(hero_6: pd.DataFrame, hero_9: pd.DataFrame) -> pd.DataFrame:
+    """Archetypes per hero at 6:00 (``k6``) and 9:00 (``k9``)."""
+    return (hero_6.set_index("hero_id")["k"].rename("k6").to_frame()
+            .join(hero_9.set_index("hero_id")["k"].rename("k9")))
+
+
+class StyleGaps(NamedTuple):
+    """Ranked archetype gaps of one run, summarized by playstyle."""
+
+    by_style: pd.DataFrame
+    aggressive_beats: int
+    heroes: int
+    significant: int
+    archetypes: int
+
+
+def gap_by_style(results, gaps: pd.DataFrame) -> StyleGaps:
+    """Weighted gap and significant count per style, for one run.
+
+    ``results`` is the run's folder (its own archetype profiles name the
+    archetypes); ``gaps`` is its ``archetype_gaps_cluster`` table.
+    """
+    named = report.name_archetypes(report.load_table(results,
+                                                     "archetype_profiles"))
+    ranked = ranked_gaps(gaps).merge(
+        named[["hero_id", "archetype", "style", "fight_score"]],
+        on=["hero_id", "archetype"], how="left")
+    rows = []
+    for style, part in ranked.groupby("style"):
+        rows.append({"style": style, "archetypes": len(part),
+                     "gap": np.average(part["gap"], weights=part["games"]),
+                     "significant": int(part["significant"].sum())})
+    top = ranked.loc[ranked.groupby("hero_id")["fight_score"].idxmax()]
+    return StyleGaps(pd.DataFrame(rows), int((top["gap"] > 0).sum()),
+                     len(top), int(ranked["significant"].sum()), len(ranked))

@@ -1,18 +1,20 @@
-"""Glowing movement and death visuals on a dark, map-free canvas.
+"""Glowing movement and death animations on a dark, map-free canvas.
 
+The static figures of the report (Figures 16 and 21) are drawn by the
+notebook with ``deadlock_playstyle.figures.window_density_figure`` in the
+report's style; this script only makes the supplementary animations.
 Two inputs are supported:
 
 * ``--positions``: per-player positions (``match_id``, ``hero_id``,
   ``game_time_s``, ``x``, ``y``, ``team``, ``archetype``; optional
   ``hero_id``).  Gives an all-players overview animation (fading additive
-  trails that accumulate into a density trace of the map), a Laner vs
-  Fighter side-by-side animation and per-archetype occupancy small
-  multiples.  Several matches are overlaid on one shared game clock.
+  trails that accumulate into a density trace of the map) and a Laner vs
+  Fighter side-by-side animation.  Several matches are overlaid on one
+  shared game clock.
 * ``--deaths``: the pipeline's ``death_sample`` (``hero_id``,
   ``archetype``, ``won``, ``t``, ``x``, ``y``).  It has no team column, so
   colors follow the archetype (first archetype amber, second blue), not
-  the team.  Gives death-density small multiples and a Laner vs Fighter
-  "each flash = 1 death" animation.
+  the team.  Gives a Laner vs Fighter "each flash = 1 death" animation.
 
 Team 0 is "The Amber Hand" (amber), team 1 "The Sapphire Flame" (cyan).
 Callout cards come only from a JSON file or from ``--auto-callouts``
@@ -234,66 +236,6 @@ def compose(layers):
     # soft white-hot shoulder where traffic is densest
     img += np.clip(img - 0.85, 0, None) * 0.5
     return np.clip(img, 0, 1)
-
-
-# ------------------------------------------------------------ small mult.
-def hist_counts(df, bounds):
-    """Count points per grid cell for a DataFrame with x and y."""
-    buf = np.zeros((GRID, GRID))
-    splat(buf, cell_index(df["x"].to_numpy(), df["y"].to_numpy(), bounds))
-    return buf
-
-
-def density_rgb(counts_colors, vmax):
-    """Log-scaled, glowing additive image from (counts, color) pairs."""
-    img = np.broadcast_to(BG, (GRID, GRID, 3)).copy()
-    for counts, color in counts_colors:
-        core = np.log1p(counts) / np.log1p(vmax)
-        img += glow(np.clip(core, 0, 1.5), 1.5)[..., None] * color * 0.5
-    return np.clip(img, 0, 1)
-
-
-def small_multiples(rows, windows, bounds, path, title, dpi=110):
-    """Draw rows of density maps over time windows and save a PNG.
-
-    ``rows`` is a list of ``(label, [(df, color), ...], time_col)``;
-    each df holds ``x``, ``y`` and ``game_time_s``.  ``windows`` is a list
-    of (start_s, end_s) or ``None`` for the whole match as one column.
-    """
-    windows = windows or [(0, np.inf)]
-    cells = {}
-    for r, (_, groups, _) in enumerate(rows):
-        for c, (a, b) in enumerate(windows):
-            cells[r, c] = [(hist_counts(df[(df["game_time_s"] >= a)
-                                           & (df["game_time_s"] < b)],
-                                        bounds), col) for df, col in groups]
-    vmax = max(np.percentile(h[h > 0], 90) if h.any() else 1
-               for v in cells.values() for h, _ in v)
-    xmin, xmax, ymin, ymax = bounds
-    aspect = (ymax - ymin) / (xmax - xmin)
-    fig, axes = plt.subplots(len(rows), len(windows), squeeze=False,
-                             figsize=(2.6 * len(windows),
-                                      2.6 * aspect * len(rows) + 0.9),
-                             facecolor=BG)
-    for (r, c), ax in np.ndenumerate(axes):
-        ax.imshow(density_rgb(cells[r, c], vmax), origin="lower",
-                  extent=bounds, aspect="equal")
-        ax.set_xticks([])
-        ax.set_yticks([])
-        for sp in ax.spines.values():
-            sp.set_visible(False)
-        if r == 0 and windows[c][1] != np.inf:
-            ax.set_title(f"{windows[c][0] // 60}-{windows[c][1] // 60} min",
-                         color="w", fontsize=9)
-        if c == 0:
-            ax.set_ylabel(rows[r][0], color="w", fontsize=8)
-    import textwrap
-    # wrap long titles so narrow (one-column) grids don't cut them off
-    width = max(28, int(fig.get_figwidth() * 11))
-    fig.suptitle(textwrap.fill(title, width), color="w", fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
-    fig.savefig(path, dpi=dpi, facecolor=BG)
-    plt.close(fig)
 
 
 # -------------------------------------------------------------- animation
@@ -537,7 +479,7 @@ def style_color(i):
 
 
 def deaths_outputs(args, names, arch_labels):
-    """Write the deaths-only small multiples and the flash animation."""
+    """Write the Laner vs Fighter death-flash animation."""
     out = Path(args.out)
     deaths = add_style(load_deaths(args.deaths), arch_labels)
     deaths = flip_teams(deaths, args.flip)
@@ -547,27 +489,7 @@ def deaths_outputs(args, names, arch_labels):
              if {"Laner", "Fighter"} <= set(
                  deaths.loc[deaths["hero_id"] == h, "style"])]
     hero = args.hero or pairs[0]
-    heroes = [hero] + [h for h in pairs if h != hero][:1]
     hname = lambda h: names.get(h, f"Hero {h}")  # noqa: E731
-    rows = []
-    for h in heroes:
-        sub = deaths[deaths["hero_id"] == h]
-        for a, g in sub.groupby("archetype"):
-            if len(g) < 5000:
-                continue
-            style = g["style"].iloc[0]
-            rows.append((f"{hname(h)}\n{style} ({a})",
-                         [(g, style_color(0 if style == "Laner" else 1))]))
-    rows = [(lab, grp, None) for lab, grp in rows]
-    small_multiples(rows, WINDOWS, bounds, out / "fig16_deaths_windows.png",
-                    "Where deaths happen, by archetype and time "
-                    "(sampled deaths; color = archetype)")
-    pooled = []
-    for style, g in deaths.groupby("style"):
-        pooled.append((style, [(g, style_color(0 if style == "Laner"
-                                               else 1))], None))
-    small_multiples(pooled, None, bounds, out / "fig16_deaths_pooled.png",
-                    "Deaths per archetype, all sampled heroes, full match")
     sub = deaths[deaths["hero_id"] == hero]
     layers = []
     for i, style in enumerate(("Laner", "Fighter")):
@@ -586,7 +508,7 @@ def deaths_outputs(args, names, arch_labels):
 
 
 def positions_outputs(args, names, arch_labels):
-    """Write overview, Laner-vs-Fighter animations and occupancy PNG."""
+    """Write the overview and Laner-vs-Fighter trail animations."""
     out = Path(args.out)
     pos = load_frame(args.positions)
     if "archetype" not in pos.columns:  # real positions: join archetypes
@@ -627,7 +549,7 @@ def positions_outputs(args, names, arch_labels):
     scene = Scene([("all players", layers_for(pos, deaths))], bounds,
                   title, args.speed, args.dpi, cards)
     made += run_scene(scene, t_end, args.fps, args.speed, args.max_frames,
-                      out / "fig21_trails", [*args.format, "png"])
+                      out / "fig21_trails", args.format)
     one = pos[pos["hero_id"] == hero] if "hero_id" in pos else pos
     if {"Laner", "Fighter"} <= set(one["style"]):  # needs archetypes
         panels = []
@@ -640,17 +562,7 @@ def positions_outputs(args, names, arch_labels):
                       args.dpi, [])
         made += run_scene(scene, t_end, args.fps, args.speed, args.max_frames,
                           out / "fig21_laner_vs_fighter", args.format)
-    rows = []
-    for style, g in pos.groupby("style"):
-        # too few replay players for a readable map (e.g. rare Healers)
-        if g[["match_id", "hero_id"]].drop_duplicates().shape[0] < 50:
-            continue
-        rows.append((style, [(g[g["team"] == t], TEAM_COLORS[t])
-                             for t in (0, 1)], None))
-    path = out / "fig21_occupancy.png"
-    small_multiples(rows, WINDOWS, bounds, path,
-                    "Occupancy by archetype (amber = team 0, blue = team 1)")
-    return made + [path]
+    return made
 
 
 def parse_args():
@@ -700,9 +612,6 @@ def main():
         made += positions_outputs(args, names, arch_labels)
     if args.deaths:
         made += deaths_outputs(args, names, arch_labels)
-    made += [Path(args.out) / f for f in (
-        "fig16_deaths_windows.png", "fig16_deaths_pooled.png")
-        if args.deaths]
     for path in dict.fromkeys(made):
         print(f"{path}  {path.stat().st_size / 1e6:.2f} MB")
 

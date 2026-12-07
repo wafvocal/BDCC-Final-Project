@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.gridspec import GridSpec
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.patches import FancyBboxPatch, Patch
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
 from . import analysis, config
@@ -230,44 +230,88 @@ def decile_figure(deciles, control=None):
     the ``fight_control`` table) adds the fight-score coefficient without
     and with the early soul lead to the subtitle.
     """
-    fig, ax = plt.subplots(figsize=(NARROW, 3.2))
-    ax.plot(deciles["decile"], deciles["win_rate"] * 100, "o-",
-            color=SLATE, ms=5.5, mec="white", mew=0.6)
-    ax.axhline(50, color=MUTED, lw=0.8, ls=(0, (3, 2)))
+    fig, ax = plt.subplots(figsize=(NARROW, 2.9))
+    x, rate = deciles["decile"], deciles["win_rate"] * 100
+    ax.axhline(50, color=MUTED, lw=0.8, ls=(0, (3, 2)), zorder=1)
+    ax.plot(x, rate, "-", color=SLATE_LIGHT, lw=1.6, zorder=2)
+    ax.scatter(x, rate, s=34, color=[TEAL] + [SLATE] * (len(x) - 2)
+               + [TERRACOTTA], edgecolor="white", linewidth=0.6, zorder=3)
+    for xi, yi, align in [(x.iloc[0], rate.iloc[0], "left"),
+                          (x.iloc[-1], rate.iloc[-1], "right")]:
+        ax.annotate(f"{yi:.1f}%", (xi, yi), xytext=(0, 8),
+                    textcoords="offset points", ha="center", fontsize=8.5,
+                    color=INK, weight="semibold")
     ax.set_xticks(range(1, 11))
-    ax.set_xlabel("Fight-score decile within hero (1 = most passive)")
+    ax.set_xlim(0.5, 10.5)
+    ax.set_ylim(rate.min() - 1.5, rate.max() + 2)
+    ax.set_xlabel("Fight-score decile within hero "
+                  "(1 = most passive, 10 = most aggressive)")
     ax.set_ylabel("Win rate (%)")
     value_grid(ax, "y")
-    sub = None
+    bare(ax, "bottom")
+    sub = "Ranked players in tenths of their hero's fight score"
     if control is not None and len(control) > 1:
-        sub = ("Fight-score coefficient (logit): "
-               f"{control['fight_score'].iloc[0]:+.3f} before, "
-               f"{control['fight_score'].iloc[1]:+.3f} with soul lead")
-    title(ax, "Win rate by fight-score decile", sub=sub)
+        sub += ("; coefficient "
+                f"{control['fight_score'].iloc[0]:+.3f}, "
+                f"{control['fight_score'].iloc[1]:+.3f} with the 6:00 soul "
+                "lead")
+    title(ax, "Win rate rises steadily with how much a player fights",
+          sub=sub)
     fig.tight_layout()
     return fig
 
 
-def location_figure(table, metric="lane_frac", scheme="archetype"):
-    """Mean of a replay-position metric per archetype with bootstrap CIs.
+LOCATION_LABELS = {
+    "lane_frac": "Share of the first eight minutes spent in the own lane",
+    "path_len": "Distance travelled in the first eight minutes (map units)",
+    "center_frac": "Share of the first eight minutes near the map centre",
+    "opp_frac": "Share of the first eight minutes on the opponents' half"}
+
+
+def location_figure(table, metric="lane_frac", scheme="archetype",
+                    min_players=50):
+    """Replay-position metric per archetype: mean and bootstrap 95% CI.
 
     ``table`` is the CSV written by ``scripts/verify_location.py``; only the
     all-heroes rows of one scheme and single archetypes (not differences)
-    are drawn.
+    are drawn. Groups with fewer than ``min_players`` replay players are
+    drawn hollow and grey, because their intervals are too wide to read.
     """
     top = table[(table["hero_id"].astype(str) == "all")
                 & (table["scheme"] == scheme) & (table["metric"] == metric)
                 & ~table["archetype"].astype(str).str.contains(" - ")]
-    fig, ax = plt.subplots(figsize=(NARROW, 3.2))
-    err = [top["mean"] - top["ci_lo"], top["ci_hi"] - top["mean"]]
-    ax.bar(top["archetype"].astype(str), top["mean"], yerr=err, capsize=3,
-           color=SLATE, width=0.62, error_kw={"ecolor": INK_SOFT,
-                                              "lw": 1.0})
-    ax.set_ylabel(metric.replace("_", " "))
-    ax.set_xlabel("Archetype")
-    value_grid(ax, "y")
-    title(ax, f"{metric.replace('_', ' ').capitalize()} by archetype")
+    top = top.assign(small=top["n_players"] < min_players).sort_values(
+        ["small", "mean"], ascending=[True, False]).reset_index(drop=True)
+    fig, ax = plt.subplots(figsize=(NARROW, 0.36 * len(top) + 1.2))
+    y = np.arange(len(top))
+    for yi, row in zip(y, top.itertuples()):
+        style = str(row.archetype)
+        color = MUTED if row.small else STYLE_COLORS.get(style, SLATE)
+        ax.hlines(yi, row.ci_lo, row.ci_hi, color=color, lw=2.2,
+                  alpha=0.45 if row.small else 0.9, zorder=2)
+        ax.plot(row.mean, yi, STYLE_MARKERS.get(style, "o"), ms=7,
+                color=color, mfc="white" if row.small else color,
+                mec=color, mew=1.2, zorder=3)
+        label = f"{row.mean:.3f}   n = {int(row.n_players):,}"
+        if row.small:
+            label = f"n = {int(row.n_players):,}, too few to read"
+        note(ax, 1.01, yi, label, transform=ax.get_yaxis_transform(),
+             va="center", fontsize=8)
+    ax.set_yticks(y, top["archetype"].astype(str))
+    ax.invert_yaxis()
+    ax.set_xlabel(LOCATION_LABELS.get(metric, metric.replace("_", " ")))
+    value_grid(ax, "x")
+    bare(ax, "bottom")
+    fighter = top.loc[top["archetype"] == "Fighter", "mean"]
+    laner = top.loc[top["archetype"] == "Laner", "mean"]
+    heading = "Share of time in the own lane, by archetype"
+    if metric == "lane_frac" and len(fighter) and len(laner):
+        heading = ("Fighters spend slightly less of the early game in their "
+                   "own lane than Laners")
+    title(ax, heading, sub="293 replayed matches, all heroes pooled; "
+          "lines: bootstrap 95% intervals over matches")
     fig.tight_layout()
+    align_to_labels(fig, ax)
     return fig
 
 
@@ -637,10 +681,17 @@ def death_figure(deaths, named, hero_ids, names, max_time=None):
 
 
 # ------------------------------------------------------------------ models
-def model_figure(metrics):
-    """Test AUC of every model for both learners."""
+def model_figure(metrics, gains=None):
+    """Test AUC of every model for both learners.
+
+    The two learners land within 0.002 AUC of each other, so their values
+    are printed in two aligned columns to the right of the plot instead of
+    next to the markers, where they would overlap. ``gains`` (optional,
+    the bootstrap table with ``comparison`` and ``auc_gain``) supplies the
+    archetype gains in the last column; without it they are computed from
+    ``metrics``.
+    """
     models = list(dict.fromkeys(metrics["model"]))
-    fig, ax = plt.subplots(figsize=(NARROW, 3.0))
     # The tree learner is XGBoost, or Spark GBT in older results
     tree = "xgb" if (metrics["learner"] == "xgb").any() else "gbt"
     tree_label = {"xgb": "XGBoost", "gbt": "Gradient-boosted trees"}[tree]
@@ -648,36 +699,115 @@ def model_figure(metrics):
                 (tree, tree_label, GOLD, "D")]
     table = metrics.pivot(index="model", columns="learner",
                           values="auc").loc[models]
+    letters = [m.split(":")[0] for m in models]
+    gain_text = {}
+    for target, base in [("B", "A"), ("D", "C")]:
+        if {target, base} <= set(letters):
+            value = (table["logistic"].iloc[letters.index(target)]
+                     - table["logistic"].iloc[letters.index(base)])
+            if gains is not None:  # same value as the bootstrap table
+                match = gains[gains["comparison"] == f"{target}_logistic vs "
+                              f"{base}_logistic"]
+                if len(match):
+                    value = float(match["auc_gain"].iloc[0])
+            digits = 3 if abs(value) >= 0.01 else 4
+            gain_text[target] = f"+{value:.{digits}f} vs {base}"
+    fig, ax = plt.subplots(figsize=(NARROW, 0.42 * len(models) + 1.35))
     y = np.arange(len(models))
     ax.hlines(y, table.min(axis=1), table.max(axis=1), color=GRID, lw=3,
               zorder=1)
     for learner, label, color, marker in learners:
         ax.plot(table[learner], y, marker, color=color, ms=7, mec="white",
                 mew=0.7, label=label, zorder=3)
-        for yi, value in zip(y, table[learner]):
-            ax.annotate(f"{value:.3f}", (value, yi), xytext=(0, 7),
-                        textcoords="offset points", ha="center",
-                        fontsize=8, color=INK)
-    logistic = table["logistic"].to_numpy()
-    for i, base in [(1, 0), (3, 2)]:
-        if i >= len(models):  # fewer models than expected
-            break
-        gain = logistic[i] - logistic[base]
-        note(ax, 1.01, y[i], f"+{gain:.4f} over {models[base].split(':')[0]}",
-             transform=ax.get_yaxis_transform(), va="center")
+    columns = [(1.03, "Logistic", table["logistic"]),
+               (1.2, tree_label.split()[0], table[tree])]
+    for x, header, values in columns:
+        note(ax, x, -0.85, header, transform=ax.get_yaxis_transform(),
+             va="center", fontsize=8, weight="semibold")
+        for yi, value in zip(y, values):
+            note(ax, x, yi, f"{value:.3f}", transform=ax.get_yaxis_transform(),
+                 va="center", fontsize=8.5, color=INK)
+    note(ax, 1.4, -0.85, "Gain from\narchetypes", fontsize=8,
+         weight="semibold", transform=ax.get_yaxis_transform(),
+         va="center", linespacing=1.1)
+    for yi, letter in zip(y, letters):
+        if letter in gain_text:
+            note(ax, 1.4, yi, gain_text[letter], fontsize=8.5,
+                 transform=ax.get_yaxis_transform(), va="center",
+                 color=TERRACOTTA if letter == "D" else INK)
     ax.set_yticks(y, models)
     ax.invert_yaxis()
-    ax.set_ylim(len(models) - 0.4, -0.75)
+    ax.set_ylim(len(models) - 0.45, -1.3)
     low, high = metrics["auc"].min(), metrics["auc"].max()
-    ax.set_xlim(low - 0.008, high + 0.008)
-    ax.xaxis.set_major_locator(MultipleLocator(0.02))
-    ax.set_xlabel("Test AUC")
+    ax.set_xlim(low - 0.006, high + 0.006)
+    ax.xaxis.set_major_locator(MultipleLocator(0.01))
+    ax.set_xlabel("Test AUC (142,412 ranked test matches)")
     value_grid(ax, "x")
     bare(ax, "bottom")
-    top_legend(ax, ax.get_legend_handles_labels()[0])
-    title(ax, "Test AUC by feature set and learner", pad=26)
+    top_legend(ax, ax.get_legend_handles_labels()[0], y=1.0)
+    title(ax, "Archetypes add little once the 6:00 soul lead is known",
+          sub="Test AUC of the five feature sets; the soul lead (C) adds more "
+              "than the archetypes (B)", pad=24)
     fig.tight_layout()
+    fig.subplots_adjust(right=0.6)
     align_to_labels(fig, ax)
+    return fig
+
+
+CALIBRATION_STYLE = {"A": (SLATE_LIGHT, "o", "A: rank, heroes, bans"),
+                     "C": (GOLD, "s", "C: A + 6:00 soul lead"),
+                     "D": (SLATE, "D", "D: C + archetypes")}
+
+
+def calibration_figure(calibration, models=("A", "C", "D"),
+                       learner="logistic"):
+    """Calibration of the logistic models in two panels.
+
+    (a) Observed against predicted Team 0 win rate in ten equal-size bins,
+    with the diagonal of perfect calibration. (b) The same bins as the
+    observed minus predicted difference in percentage points, which
+    magnifies the small departures that panel (a) hides.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(WIDE, 3.4),
+                             gridspec_kw={"width_ratios": [1, 1.5]})
+    worst = 0.0
+    for model in models:
+        part = calibration[calibration["model"] == f"{model}_{learner}"]
+        if not len(part):
+            continue
+        color, marker, label = CALIBRATION_STYLE.get(model,
+                                                     (MUTED, "o", model))
+        part = part.sort_values("mean_pred")
+        pred, seen = part["mean_pred"] * 100, part["observed"] * 100
+        worst = max(worst, float((seen - pred).abs().max()))
+        for ax, values in ((axes[0], seen), (axes[1], seen - pred)):
+            ax.plot(pred, values, "-", color=color, lw=1.4, alpha=0.9)
+            ax.plot(pred, values, marker, color=color, ms=5, mec="white",
+                    mew=0.6, label=label)
+    axes[0].plot([15, 85], [15, 85], color=MUTED, lw=0.9, ls=(0, (3, 2)),
+                 zorder=1)
+    axes[0].set(xlim=(15, 85), ylim=(15, 85), aspect="equal",
+                xlabel="Predicted Team 0 win chance (%)",
+                ylabel="Observed Team 0 win rate (%)")
+    axes[0].grid(True)
+    title(axes[0], "Observed against predicted", "a")
+    limit = max(2.0, np.ceil(worst + 0.5))
+    axes[1].axhspan(-1, 1, color=GRID, alpha=0.6, lw=0, zorder=0)
+    axes[1].axhline(0, color=MUTED, lw=0.9, ls=(0, (3, 2)), zorder=1)
+    note(axes[1], 16, 1.08, "within ±1 point", ha="left", va="bottom",
+         fontsize=7.8)
+    axes[1].set(xlim=(15, 85), ylim=(-limit, limit),
+                xlabel="Predicted Team 0 win chance (%)",
+                ylabel="Observed − predicted (points)")
+    value_grid(axes[1], "y")
+    title(axes[1], "Difference from perfect calibration", "b")
+    axes[1].legend(loc="lower right", fontsize=8)
+    for ax in axes:
+        bare(ax, "left bottom")
+    fig.suptitle("Predicted win chances can be taken at face value: every "
+                 f"bin is within {worst:.1f} points of the diagonal",
+                 x=0.01, ha="left", y=0.99, fontsize=11, weight="semibold")
+    fig.tight_layout(w_pad=3, rect=(0, 0, 1, 0.96))
     return fig
 
 
@@ -729,4 +859,207 @@ def shap_figure(result, rows=12):
                    labelpad=-4)
     title(ax, "Effect of each feature on the predicted win")
     align_to_labels(fig, ax)
+    return fig
+
+
+# ---------------------------------------------------------- shared styles
+NULL_LABELS = {"gaussian": "Gaussian", "permutation": "Permutation",
+               "copula": "Gaussian copula"}
+
+
+def pooled_null_figure(null_table, k):
+    """Pooled silhouette of the real data against three cluster-free nulls.
+
+    ``null_table`` is ``pooled_null_comparison.csv`` from
+    ``scripts/pooled_analysis.py`` (one row per k and null: ``real``,
+    ``null_mean``, ``null_p95``, ``null_max``). Each row draws the null
+    range from its mean to its 95th percentile and the real silhouette as
+    a diamond, so the three nulls share one axis.
+    """
+    rows = null_table[null_table["k"] == k].reset_index(drop=True)
+    real = float(rows["real"].iloc[0])
+    fig, ax = plt.subplots(figsize=(NARROW, 0.5 * len(rows) + 1.55))
+    y = np.arange(len(rows))
+    low = min(rows["null_mean"].min(), real) - 0.012
+    high = max(rows["null_p95"].max(), real) + 0.012
+    for yi, row in zip(y, rows.itertuples()):
+        ax.hlines(yi, row.null_mean, row.null_p95, color=SLATE_LIGHT, lw=7,
+                  zorder=1)
+        ax.plot(row.null_mean, yi, "o", color=SLATE_LIGHT, ms=6, zorder=2)
+        ax.plot(row.null_p95, yi, "|", color=SLATE, ms=14, mew=2, zorder=2)
+        ax.plot(real, yi, "D", color=TERRACOTTA, ms=7, mec="white", mew=0.7,
+                zorder=3)
+        label = f"real {real:.3f} vs 95th pct {row.null_p95:.3f}"
+        if row.null_max > high:
+            label += f"; a few draws reach {row.null_max:.2f}"
+        note(ax, 1.01, yi, label, transform=ax.get_yaxis_transform(),
+             va="center", fontsize=8)
+    ax.set_yticks(y, [NULL_LABELS.get(n, n) for n in rows["null"]])
+    ax.invert_yaxis()
+    ax.set_ylim(len(rows) - 0.5, -0.9)
+    ax.set_xlim(low, high)
+    ax.set_xlabel("Silhouette (Euclidean)")
+    value_grid(ax, "x")
+    bare(ax, "bottom")
+    handles = [Patch(color=SLATE_LIGHT, label="Null draws: mean to"),
+               plt.Line2D([], [], ls="none", marker="|", color=SLATE, ms=11,
+                          mew=2, label="95th percentile"),
+               plt.Line2D([], [], ls="none", marker="D", color=TERRACOTTA,
+                          label="Real data")]
+    top_legend(ax, handles, y=0.98)
+    title(ax, "The real data are more clustered than all three "
+          "cluster-free nulls", sub=f"Pooled K-means silhouette, k = {k}, "
+          "within-hero standardized features; 100 draws per null", pad=22)
+    fig.tight_layout()
+    fig.subplots_adjust(right=0.64)
+    align_to_labels(fig, ax)
+    return fig
+
+
+def pca_variance_figure(pca, names, label_extremes=2):
+    """Variance on the first two principal components, hero by hero.
+
+    ``pca`` is ``pca_variance.csv`` from ``scripts/pooled_analysis.py``
+    (``hero_id``, ``pc1``, ``pc2``; one row is ``pooled``). Each dot is a
+    hero; the bar is the median and the diamond the pooled value, so the
+    figure shows whether one axis dominates equally in every hero.
+    """
+    heroes = pca[pca["hero_id"].astype(str) != "pooled"].copy()
+    heroes["hero_id"] = heroes["hero_id"].astype(int)
+    pooled = pca[pca["hero_id"].astype(str) == "pooled"].iloc[0]
+    fig, ax = plt.subplots(figsize=(NARROW, 2.6))
+    rng = np.random.default_rng(0)
+    for yi, (column, label) in enumerate([("pc1", "First component"),
+                                          ("pc2", "Second component")]):
+        values = heroes[column] * 100
+        ax.scatter(values, yi + rng.uniform(-0.13, 0.13, len(values)), s=16,
+                   color=SLATE_LIGHT, alpha=0.85, linewidths=0, zorder=2)
+        ax.plot([values.median()] * 2, [yi - 0.24, yi + 0.24], color=SLATE,
+                lw=2.4, solid_capstyle="butt", zorder=3)
+        ax.plot(pooled[column] * 100, yi, "D", color=TERRACOTTA, ms=7,
+                mec="white", mew=0.7, zorder=4)
+        ordered = heroes.sort_values(column)
+        extremes = pd.concat([ordered.head(label_extremes // 2),
+                              ordered.tail(label_extremes // 2)])
+        for hero in extremes.itertuples():
+            note(ax, getattr(hero, column) * 100, yi - 0.3,
+                 names.get(hero.hero_id, hero.hero_id), ha="center",
+                 va="bottom", fontsize=7.5)
+    ax.set_yticks([0, 1], ["First component", "Second component"])
+    ax.invert_yaxis()
+    ax.set_ylim(1.5, -0.7)
+    ax.set_xlabel("Share of variance (%)")
+    value_grid(ax, "x")
+    bare(ax, "bottom")
+    handles = [plt.Line2D([], [], ls="none", marker="o", color=SLATE_LIGHT,
+                          label="One hero"),
+               plt.Line2D([], [], color=SLATE, lw=2.4, label="Median hero"),
+               plt.Line2D([], [], ls="none", marker="D", color=TERRACOTTA,
+                          label=f"All heroes pooled "
+                                f"({pooled['pc1'] * 100:.1f}% on the first)")]
+    top_legend(ax, handles, y=0.98)
+    title(ax, "One main axis of the same size in every hero",
+          sub="Principal components of the 12 within-hero standardized "
+              "features (127,786-player sample)", pad=22)
+    fig.tight_layout()
+    align_to_labels(fig, ax)
+    return fig
+
+
+# ------------------------------------------------- maps by time window
+WINDOWS = [(0, 120), (120, 240), (240, 360), (360, 480)]
+
+
+def _window_maps(points, rows, windows, extent, bins, smooth, count_by):
+    """Density map and count of each row group in each time window."""
+    maps = {}
+    for label, mask in rows:
+        group = points[mask]
+        for c, (start, end) in enumerate(windows):
+            part = group[(group["t"] >= start) & (group["t"] < end)]
+            count = (len(part) if count_by is None
+                     else len(part[count_by].drop_duplicates()))
+            maps[label, c] = (_density(part, extent, bins, smooth), count)
+    return maps
+
+
+def window_density_figure(points, style_col="style", windows=WINDOWS,
+                          heading="", sub="", unit="deaths", bins=60,
+                          smooth=1.2, count_by=None,
+                          scale_ends=("Fewer deaths", "More deaths")):
+    """Laner and Fighter maps by time window, and their difference.
+
+    ``points`` holds ``x``, ``y``, ``t`` (game seconds) and a playstyle
+    column. Rows: the density of Laners, of Fighters (one shared log
+    scale) and Laners minus Fighters (teal: Laners there relatively more
+    often; terracotta: Fighters). Columns: the time ``windows``. Densities
+    are normalized within each map, so the rows compare where the groups
+    are, not how many of them there are. Each map is labelled with its
+    count of rows, or of distinct ``count_by`` values (for example
+    players), followed by ``unit``; ``scale_ends`` labels the two ends of
+    the density color scale.
+    """
+    extent = (points["x"].quantile(0.002), points["x"].quantile(0.998),
+              points["y"].quantile(0.002), points["y"].quantile(0.998))
+    rows = [(style, points[style_col] == style)
+            for style in ("Laner", "Fighter")]
+    maps = _window_maps(points, rows, windows, extent, bins, smooth,
+                        count_by)
+    scale = max(np.log1p(m * 1e4).max() for m, _ in maps.values())
+    diffs = [maps["Laner", c][0] - maps["Fighter", c][0]
+             for c in range(len(windows))]
+    limit = np.quantile(np.abs(np.concatenate([d.ravel() for d in diffs])),
+                        0.998)
+    aspect = (extent[3] - extent[2]) / (extent[1] - extent[0])
+    cell = 1.95  # map width in inches
+    width = len(windows) * cell * 1.06 + 0.75
+    height = 3 * cell * aspect * 1.1 + 1.45
+    fig = plt.figure(figsize=(width, height))
+    grid = GridSpec(4, len(windows), figure=fig,
+                    height_ratios=[1, 1, 1, 0.06], hspace=0.12,
+                    wspace=0.06, top=1 - 0.95 / height,
+                    bottom=0.42 / height, left=0.7 / width, right=0.99)
+    row_names = ["Laners", "Fighters", "Laners − Fighters"]
+    for r in range(3):
+        for c, (start, end) in enumerate(windows):
+            ax = fig.add_subplot(grid[r, c])
+            if r < 2:
+                density, count = maps[("Laner", "Fighter")[r], c]
+                dens_img = ax.imshow(np.log1p(density * 1e4), origin="lower",
+                                     extent=extent, cmap=SEQUENTIAL, vmin=0,
+                                     vmax=scale, aspect="equal")
+                note(ax, 0.02, 0.03, f"{count:,} {unit}",
+                     transform=ax.transAxes, fontsize=7.2, va="bottom")
+            else:
+                diff_img = ax.imshow(diffs[c], origin="lower", extent=extent,
+                                     cmap=DIVERGING, vmin=-limit,
+                                     vmax=limit, aspect="equal")
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_visible(True)
+                spine.set_color(GRID)
+            if r == 0:
+                ax.set_title(f"{start // 60}–{end // 60} min", fontsize=9.5,
+                             pad=6, loc="center")
+            if c == 0:
+                ax.set_ylabel(row_names[r], fontsize=9.5, color=INK,
+                              weight="semibold", labelpad=8)
+    half = len(windows) // 2
+    for image, cell_spec, ends in [
+            (dens_img, grid[3, :half], scale_ends),
+            (diff_img, grid[3, half:], ("Fighters relatively more",
+                                        "Laners relatively more"))]:
+        bar = fig.colorbar(image, cax=fig.add_subplot(cell_spec),
+                           orientation="horizontal")
+        bar.set_ticks([])
+        bar.outline.set_visible(False)
+        for x, text, align in [(0, ends[0], "left"), (1, ends[1], "right")]:
+            note(bar.ax, x, -0.7, text, transform=bar.ax.transAxes, ha=align,
+                 va="top", fontsize=8)
+    fig.text(0.01, 1 - 0.12 / height, heading, ha="left", va="top",
+             fontsize=11, weight="semibold", color=INK)
+    if sub:
+        fig.text(0.01, 1 - 0.38 / height, sub, ha="left", va="top",
+                 fontsize=8.5, color=INK_SOFT)
     return fig
