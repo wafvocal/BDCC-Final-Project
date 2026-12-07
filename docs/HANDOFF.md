@@ -1,5 +1,20 @@
 # Handoff: 2026-12-07 (laptop session → Jojie session)
 
+## 2026-12-07 Jojie session: outcome
+- Night cluster idled out; a new one (1 primary + 15 core m5.xlarge, emr-spark-8.1.0) ran everything below.
+- **Full 6:00 run:** 264 files, 100.4 GB, 65,408,929 rows → 50,311,488 kept (~77.2 GB-equivalent, above 50 GB). Killed by driver memory (exit 143) at model D; resumed with `--models-only --xgb-max-train 150000`.
+- **Replays:** 300 attempted via `replays-spark` on all core nodes, 293 parsed in 14.4 min.
+- **9:00 run (`w540`):** also killed at model D; resumed with `--models-only --no-spark-permute` and `DRIVER_MEMORY=4g`.
+- New knobs: env `MIN_EXECUTORS` (15), `DRIVER_MEMORY` (6g), `REPLAY_TASK_CPUS`; flags `--models-only`, `--no-spark-permute`; `code.tgz` is now built with `git archive HEAD deadlock_playstyle scripts docs/raw_file_list.json`.
+- **Results:** synced under `data/results/full/` and `data/results/w540/` (`emr_logs/`, `run_log_models`, `replays/`, `pooled_analysis/`, `location_check.csv`). The local `full/run_log` was reconstructed from the EMR stdout. Report filled (commit "Fill the report from the 100 GB full run"), fig16 and fig21 redrawn.
+- **Left for the owner:**
+  - Re-capture screenshots fig01 (S3 listing of 264 files) and fig03 (Instances tab of the 15-core cluster).
+  - Anonymity ruling from the professor.
+  - S3 cleanup decision: 2 stale objects from 2026-11-30 remain in `results/full`: `run_log/` and `models/gbt_full/` (the local run_log was rebuilt, so check before deleting).
+  - Terminate the cluster if it is still up, and note total cluster hours.
+
+(Sections 0 to 8 below are the original laptop handoff, kept for reference.)
+
 Owner prefers brevity, direct fixes, frequent status updates. Code style: PEP8,
 docstring on every function, one-line comments on non-obvious steps.
 
@@ -93,14 +108,15 @@ docstring on every function, one-line comments on non-obvious steps.
   stability 0.93), ranked-only refit ARI 0.89; paired AUC C−A = +0.057 [0.017, 0.096]. Smoke-test numbers only.
 
 ## 7. Remaining queue (approval gates in bold)
-1. Check `6 test xgb (one file)`; fix if it failed.
-2. Merge `handoff-2026-12-07` into `main` (section 0), re-upload `code.tgz`.
-3. **Full 6:00 run** → `results/full` (`--tune --permute`; consider `--hero-threads 4` and watching `[mem]`).
-4. **9:00 sensitivity run** → `RESULTS_NAME=w540 EARLY_TICK_S=540 EARLY_EVENT_S=540 … --skip-profile`.
-5. **Replay run, 300 matches** (after step 3).
-6. Sync results (exclude assignments), rerun `pooled_analysis.py` (with time stability), `verify_location.py`,
+Items 1 to 7 are DONE (2026-12-07 Jojie session); only item 8 and the owner items above remain.
+1. [done] Check `6 test xgb (one file)`; fix if it failed.
+2. [done] Merge `handoff-2026-12-07` into `main` (section 0), re-upload `code.tgz`.
+3. [done] **Full 6:00 run** → `results/full` (`--tune --permute`; consider `--hero-threads 4` and watching `[mem]`).
+4. [done] **9:00 sensitivity run** → `RESULTS_NAME=w540 EARLY_TICK_S=540 EARLY_EVENT_S=540 … --skip-profile`.
+5. [done] **Replay run, 300 matches** (after step 3).
+6. [done] Sync results (exclude assignments), rerun `pooled_analysis.py` (with time stability), `verify_location.py`,
    `make_movement_viz.py`.
-7. Fill every `⟨TBD⟩` in the report from real outputs; confirm clustering input ≥ 50 GB
+7. [done] Fill every `⟨TBD⟩` in the report from real outputs; confirm clustering input ≥ 50 GB
    (kept rows ÷ raw rows × raw bytes); re-export `main.html`; README numbers/checklist.
 8. **Terminate the cluster**; report total cluster hours.
 

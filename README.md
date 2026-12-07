@@ -12,9 +12,10 @@ Within the same hero, does a player's early-game playstyle predict winning a ran
 
 ## Findings
 
-- 42 of the 44 heroes split into a Laner and a Fighter archetype, but the split is a continuum rather than separate types (only marginally more distinct than cuts of cluster-free data).
-- Fighter archetypes win 3.8 percentage points more often than their hero's average player and Laners 2.2 points less, at every rank; the gap tracks early souls per minute (r = 0.98) more closely than fighting (r = 0.95).
-- Archetypes raise test AUC by 0.031 over heroes, bans and ranks, but by only 0.0008 once the 6:00 soul lead is known: playstyle's link to winning is largely shared with the early economy.
+- **Playstyle is a continuum.** 42 of the 44 heroes split into a Laner and a Fighter archetype, but the split is reproducible (half-sample ARI 0.96) rather than separate types. Pooled over heroes, k = 2 beats the null models on silhouette (0.157) but HDBSCAN finds no clusters, K-means and the Gaussian mixture barely agree (ARI 0.02) and PC1 holds 22% of the variance, so `pooled_analysis.py` rules "continuum".
+- **Fighters win more.** Within their hero, Fighter archetypes win 3.4 percentage points more often and Laners 2.6 less (ranked matches; unranked +4.3 and -2.5), and the gap rises with the fight score (r = 0.94).
+- **Little beyond the soul lead.** Test AUC (logistic regression), 6:00 run: heroes, bans and ranks 0.647; plus archetypes 0.680; plus the 6:00 soul lead 0.698; both 0.699 (+0.0008 from archetypes). 9:00 run: 0.648, 0.699, 0.726 and 0.728 (+0.0015). XGBoost agrees within 0.002.
+- **Replays agree.** In 293 parsed replays, Fighters spent 4.2 points less of the first minutes in their own lane corridor than Laners (95% CI -5.2 to -3.2), travelled further (+6,724 map units, CI 5,256 to 8,068) and spent 4.5 points more time in the opposing corridor (CI 2.1 to 6.8); time near the map centre did not differ.
 
 ## Data
 
@@ -24,7 +25,7 @@ Within the same hero, does a player's early-game playstyle predict winning a ran
 - **What we analyze:**
   - Clustering: ranked and unranked Normal-mode matches, after the quality filters in `prepare.filter_funnel`.
   - Win and pick rates by rank tier, the fight-score control and the outcome models: ranked matches only.
-  - Filtered size: ⟨TBD after the run⟩.
+  - Filtered size: 50,311,488 player rows in 4,192,624 matches (89.7% of the raw matches), about 77.2 GB of the raw bytes, so the clustering input is above 50 GB. Ranked: 8,539,092 rows in 711,591 matches (569,179 train, 142,412 test).
 - **One row:** one player in one match, with hero, rank, outcome, per-tick stat arrays (net worth, damage, healing, farming), item purchases, objectives and death positions.
 - Clustering uses only the first ~8 minutes of each match, so the outcome can't leak into the archetypes. Stat ticks are 3 minutes apart early on, so in practice that means the 6:00 snapshot plus exact item and death times.
 
@@ -66,23 +67,27 @@ Cluster: `bdcc-final-project` (emr-spark-8.1.0), 1 primary + 15 core m5.xlarge (
 **Code upload.** Pack the code into one archive and upload it. `emr_step.sh` unpacks it over the loose files:
 
 ```bash
-tar czf code.tgz deadlock_playstyle/ scripts/ docs/raw_file_list.json
+git archive HEAD deadlock_playstyle scripts docs/raw_file_list.json -o code.tgz   # committed files only
 aws s3 cp code.tgz s3://<bucket>/code/code.tgz
 ```
 
 (On a flaky network, `--endpoint-url https://s3.amazonaws.com` helped.)
 
-**Steps.** Add *Custom JAR* steps with JAR `command-runner.jar` and the arguments below. `emr_step.sh` takes the bucket first, then the stage (`copy`, `pipeline` or `probe`), and passes the rest on to the script. Set environment variables inline, before `bash`:
+**Steps.** Add *Custom JAR* steps with JAR `command-runner.jar` and the arguments below. `emr_step.sh` takes the bucket first, then the stage (`copy`, `pipeline`, `probe`, `replays` or `replays-spark`), and passes the rest on to the script. Set environment variables inline, before `bash`:
 
 - Copy the raw files (skips files already in S3; `--extend` adds files to the saved list):
   `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh s3://<bucket> copy --target-gb 100 --extend"`
 - Test the pipeline on one part folder: `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && INPUT_PREFIX=raw/match_player/part-146/ RESULTS_NAME=test146 bash /home/hadoop/emr_step.sh s3://<bucket> pipeline"`.
-- Full 6:00 run: `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh s3://<bucket> pipeline"` (defaults: `RESULTS_NAME=full`, stats at 360 s, events at 480 s).
-- 9:00 sensitivity run: `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && RESULTS_NAME=w540 EARLY_TICK_S=540 EARLY_EVENT_S=540 bash /home/hadoop/emr_step.sh s3://<bucket> pipeline --skip-profile"`.
+- Full 6:00 run (what we ran; defaults `RESULTS_NAME=full`, stats at 360 s, events at 480 s): `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh s3://<bucket> pipeline --tune --permute --hero-threads 4"`.
+- Resume after a killed model stage (reuses the saved archetype assignments, refits the models only): same command with `pipeline --models-only --tune --permute --xgb-max-train 150000` (the full run's resume; its stages come from the first step's log).
+- 9:00 sensitivity run: `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && RESULTS_NAME=w540 EARLY_TICK_S=540 EARLY_EVENT_S=540 bash /home/hadoop/emr_step.sh s3://<bucket> pipeline --skip-profile --tune --permute --hero-threads 4"`. It was also killed at model D; the resume used `DRIVER_MEMORY=4g` (plus the same `RESULTS_NAME` and `EARLY_*` values) and `pipeline --models-only --no-spark-permute --tune --permute --xgb-max-train 150000`.
+- 300 replays on all core nodes (after the full run; parsed 293 in 14.4 min): `bash -c "aws s3 cp s3://<bucket>/code/scripts/emr_step.sh /home/hadoop/emr_step.sh && bash /home/hadoop/emr_step.sh s3://<bucket> replays-spark"`. The older `replays` stage (`run_replays.py`, process pool on the primary node) is slower and not what we used.
+
+**Memory lesson.** The primary node has 16 GB. Both model stages were killed by the driver running out of memory (exit 143) at model D. If that happens, resume with `--models-only`, cap XGBoost with `--xgb-max-train 150000`, set `DRIVER_MEMORY=4g` and, if needed, add `--no-spark-permute`. The saved archetype assignments make the resume cheap: only the models rerun.
 
 Step logs go to `s3://aws-logs-<account-id>-us-east-1/elasticmapreduce/<cluster-id>/steps/`. Results land in `s3://<bucket>/results/<RESULTS_NAME>/`.
 
-Environment variables read by `emr_step.sh`: `RESULTS_NAME` (default `full`), `INPUT_PREFIX` (default `raw/match_player/`), `EARLY_TICK_S` (default 360, the stats snapshot) and `EARLY_EVENT_S` (default 480, the items and deaths cutoff).
+Environment variables read by `emr_step.sh`: `RESULTS_NAME` (default `full`), `INPUT_PREFIX` (default `raw/match_player/`), `EARLY_TICK_S` (default 360, the stats snapshot) and `EARLY_EVENT_S` (default 480, the items and deaths cutoff), `MIN_EXECUTORS` (default 15, executors kept for the whole run), `DRIVER_MEMORY` (default 6g, the pipeline driver heap) and `REPLAY_TASK_CPUS` (default 2, cores per replay task in `replays-spark`; each parse needs about 2 GB outside the JVM).
 
 **Pipeline flags** (`scripts/run_pipeline.py`):
 
@@ -92,10 +97,12 @@ Environment variables read by `emr_step.sh`: `RESULTS_NAME` (default `full`), `I
 - `--tune`: tune the model settings by CV on the train split.
 - `--split random|time`: random split (default) or a time-based split (later days as the test set).
 - `--cv-parallelism`: CV folds run in parallel.
-- `--permute`: grouped permutation importance for models B and D.
+- `--permute`: grouped permutation importance for models B and D; `--no-spark-permute` does it on the driver instead (less memory).
+- `--models-only`: skip clustering and reuse the saved archetype assignments, refitting only the models (resume after a killed model stage).
+- `--xgb-max-train` (default 250000): cap on the XGBoost training matches; the full run used 150000.
 - Also: `--min-hero-rows`, `--selection-rows`, `--k-max`, `--hero-threads`, `--gbt-iterations`.
 
-**Outputs.** Under `results/<RESULTS_NAME>/`: `hero_summary`, `k_selection`, `archetype_profiles`, `cluster_sample`, `archetype_rates`, `archetype_rates_unranked`, `archetype_gaps_cluster`, `tier_rates`, `lane_mix`, `fight_control`, `fight_deciles`, `pooled_k_table`, `pooled_profiles`, `pooled_per_hero_mix`, `shared_archetype_gaps`, `pooled_ranked_agreement`, `death_sample`, `model_metrics`, `model_importances`, `model_coefficients`, `model_predictions`, `model_predictions_long`, `model_paired_gbt`, `model_paired_logistic`, `model_calibration`, `model_permutation` (with `--permute`), `feature_groups`, `models/`, `test_sample`, `train_sample`, and `run_log`.
+**Outputs.** Under `results/<RESULTS_NAME>/`: `hero_summary`, `k_selection`, `archetype_profiles`, `cluster_sample`, `archetype_rates`, `archetype_rates_unranked`, `archetype_gaps_cluster`, `tier_rates`, `lane_mix`, `fight_control`, `fight_deciles`, `pooled_k_table`, `pooled_profiles`, `pooled_per_hero_mix`, `shared_archetype_gaps`, `pooled_ranked_agreement`, `death_sample`, `model_metrics`, `model_importances`, `model_coefficients`, `model_predictions`, `model_predictions_long`, `model_paired_gbt`, `model_paired_logistic`, `model_calibration`, `model_permutation` (with `--permute`), `feature_groups`, `models/`, `test_sample`, `train_sample`, `run_log`, `run_log_models` (the models-only resume's log), `emr_logs/` (the EMR step stdout, kept because the first step's `run_log` was lost when it was killed; the local `run_log` of `full` is reconstructed from it) and, after `replays-spark`, `replays/` (`positions.parquet`, `deaths.parquet`, `plan.csv`, `run_summary.json`). `location_check.csv` (from `scripts/verify_location.py`) and `pooled_analysis/` (from `scripts/pooled_analysis.py`) are written locally under `data/results/full/`, not by EMR.
 
 ## Running it again
 
@@ -119,17 +126,18 @@ Done = `[x]`, to do = `[ ]`.
 
 **Compliance** (rubric, weighted ×3; each missed item drops the score a level):
 
-- [ ] At least 50 GB of raw data actually read and processed: 100.4 GB (264 files) is staged in S3; the full run on it is still to do
+- [x] At least 50 GB of raw data actually read and processed: the full run read all 264 files (100.4 GB, 65,408,929 rows) and kept 50,311,488 rows for clustering (about 77.2 GB-equivalent)
 - [x] Descriptive and predictive analytics with Apache Spark and machine learning
 - [x] Every EMR node, primary included, has at most 16 GB RAM: 1 primary + 15 core m5.xlarge (16 GiB each)
-- [ ] Screenshot of `aws s3 ls --human-readable --summarize --recursive` on the raw input data: `docs/screenshots/raw_data_listing.png` predates the 264-file listing, retake it (no `--no-sign-request` because the bucket is private)
-- [ ] Screenshot of the **Instances** tab of the EMR cluster detail page: `docs/screenshots/emr_instances_tab.png` predates the 15-core cluster, retake it
+- [ ] Screenshot of `aws s3 ls --human-readable --summarize --recursive` on the raw input data: `fig01_raw_listing.png` predates the 264-file listing, retake it (owner) (no `--no-sign-request` because the bucket is private)
+- [ ] Screenshot of the **Instances** tab of the EMR cluster detail page: `fig03_emr_instances.png` predates the 15-core cluster, retake it while the cluster is up (owner)
 - [x] All relevant files included, except data files (code, `main.ipynb`, `main.html`, figures, screenshots; data stays in S3)
-- [x] Anonymity: no names in the report, its outputs or the repository; the S3 bucket name (which contains a username) is replaced by `<bucket>` everywhere, including the Figure 1 screenshot. Still confirm with the prof whether the private bucket itself is a concern.
+- [x] Anonymity in the repository: no names in the report, its outputs or the repository; the S3 bucket name (which contains a username) is replaced by `<bucket>` everywhere (the Figure 1 screenshot is to be retaken)
+- [ ] Anonymity ruling: confirm with the professor whether the private bucket itself is a concern
 
 **Report** (items the rubric checks explicitly):
 
-- [ ] `main.ipynb` re-run on the new results: its numbers, figures and section text still reflect the earlier 60 GB ranked-only run
+- [x] `main.ipynb` re-run on the new results (commit "Fill the report from the 100 GB full run")
 - [x] Problem stated as a single clear sentence or question in the introduction, with an explicit motivation (Sections 1.2 and 1.3)
 - [x] Data source: what the dataset is and how the Deadlock API collects it (Section 2.1)
 - [x] Methodology overview with a pipeline diagram (Section 3.1, Figure 2)
