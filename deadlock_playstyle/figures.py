@@ -11,16 +11,16 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.gridspec import GridSpec
-from matplotlib.patches import FancyBboxPatch, Patch
+from matplotlib.patches import FancyBboxPatch
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
 from . import analysis, config
 from .report import SHORT_LABELS, readable_feature
-from .style import (DIVERGING, GOLD, GRID, INK, INK_SOFT, MUTED, NARROW,
-                    SEQUENTIAL, SHAP_MAP, SLATE, SLATE_LIGHT, STYLE_COLORS,
-                    STYLE_MARKERS, TEAL, TERRACOTTA, VIOLET, WIDE,
-                    align_to_labels, bare,
-                    note, style_handles, title, top_legend, use_report_style,
+from .style import (DIVERGING, GOLD, GRID, INK, INK_SOFT, MAP_DIVERGING,
+                    MAP_SEQUENTIAL, MUTED, NARROW, SEQUENTIAL, SHAP_MAP,
+                    SLATE, SLATE_LIGHT, STYLE_COLORS, STYLE_MARKERS, TEAL,
+                    TERRACOTTA, VIOLET, WIDE, align_to_labels, bare, note,
+                    style_handles, title, top_legend, use_report_style,
                     value_grid)
 
 __all__ = ["use_report_style"]  # re-exported for the notebook's setup cell
@@ -282,23 +282,28 @@ def location_figure(table, metric="lane_frac", scheme="archetype",
                 & ~table["archetype"].astype(str).str.contains(" - ")]
     top = top.assign(small=top["n_players"] < min_players).sort_values(
         ["small", "mean"], ascending=[True, False]).reset_index(drop=True)
-    fig, ax = plt.subplots(figsize=(NARROW, 0.36 * len(top) + 1.2))
+    fig, ax = plt.subplots(figsize=(5.4, 0.62 * len(top) + 1.4))
     y = np.arange(len(top))
+    labels = []
     for yi, row in zip(y, top.itertuples()):
         style = str(row.archetype)
         color = MUTED if row.small else STYLE_COLORS.get(style, SLATE)
-        ax.hlines(yi, row.ci_lo, row.ci_hi, color=color, lw=2.2,
-                  alpha=0.45 if row.small else 0.9, zorder=2)
-        ax.plot(row.mean, yi, STYLE_MARKERS.get(style, "o"), ms=7,
-                color=color, mfc="white" if row.small else color,
-                mec=color, mew=1.2, zorder=3)
-        label = f"{row.mean:.3f}   n = {int(row.n_players):,}"
-        if row.small:
-            label = f"n = {int(row.n_players):,}, too few to read"
-        note(ax, 1.01, yi, label, transform=ax.get_yaxis_transform(),
-             va="center", fontsize=8)
-    ax.set_yticks(y, top["archetype"].astype(str))
-    ax.invert_yaxis()
+        # A light, thick interval with end caps and a hollow marker keeps
+        # the interval readable through the point estimate
+        ax.hlines(yi, row.ci_lo, row.ci_hi, color=color, lw=3.2,
+                  alpha=0.25 if row.small else 0.45, zorder=2)
+        ax.plot([row.ci_lo, row.ci_hi], [yi, yi], "|", color=color, ms=9,
+                mew=1.4, alpha=0.5 if row.small else 0.9, zorder=2)
+        ax.plot(row.mean, yi, STYLE_MARKERS.get(style, "o"), ms=8,
+                mfc="white", mec=color, mew=1.8, zorder=3)
+        if not row.small:
+            note(ax, row.mean, yi - 0.3, f"{row.mean:.3f}", ha="center",
+                 va="bottom", fontsize=8, color=INK)
+        count = f"n = {int(row.n_players):,}"
+        labels.append(f"{style}\n{count}" + (", too few" if row.small
+                                              else ""))
+    ax.set_yticks(y, labels, linespacing=1.15)
+    ax.set_ylim(len(top) - 0.5, -0.75)
     ax.set_xlabel(LOCATION_LABELS.get(metric, metric.replace("_", " ")))
     value_grid(ax, "x")
     bare(ax, "bottom")
@@ -306,10 +311,10 @@ def location_figure(table, metric="lane_frac", scheme="archetype",
     laner = top.loc[top["archetype"] == "Laner", "mean"]
     heading = "Share of time in the own lane, by archetype"
     if metric == "lane_frac" and len(fighter) and len(laner):
-        heading = ("Fighters spend slightly less of the early game in their "
-                   "own lane than Laners")
-    title(ax, heading, sub="293 replayed matches, all heroes pooled; "
-          "lines: bootstrap 95% intervals over matches")
+        heading = "Fighters stay in their own lane less than Laners"
+    ax.set_xlabel(ax.get_xlabel().replace(" spent in the own lane",
+                                          "\nspent in the own lane"))
+    title(ax, heading, sub="293 replayed matches; 95% bootstrap intervals")
     fig.tight_layout()
     align_to_labels(fig, ax)
     return fig
@@ -561,8 +566,9 @@ def tier_figure(summary, ranks):
     summary = summary.dropna(subset=["tier"])  # skip unranked matches
     tiers = sorted(summary["tier"].unique())
     fig, ax = plt.subplots(figsize=(NARROW, 4.3))
-    kinds = [("Most aggressive", TERRACOTTA, "o", -0.13),
-             ("Most passive", TEAL, "s", 0.13)]
+    # Passive first, so the legend reads left to right as the data do
+    kinds = [("Most passive", TEAL, "s", 0.13),
+             ("Most aggressive", TERRACOTTA, "o", -0.13)]
     for kind, color, marker, offset in kinds:
         group = summary[summary["kind"] == kind].set_index("tier")
         group = group.reindex(tiers)
@@ -712,13 +718,19 @@ def model_figure(metrics, gains=None):
                     value = float(match["auc_gain"].iloc[0])
             digits = 3 if abs(value) >= 0.01 else 4
             gain_text[target] = f"+{value:.{digits}f} vs {base}"
-    fig, ax = plt.subplots(figsize=(NARROW, 0.42 * len(models) + 1.35))
+    fig, ax = plt.subplots(figsize=(NARROW, 0.5 * len(models) + 1.35))
     y = np.arange(len(models))
-    ax.hlines(y, table.min(axis=1), table.max(axis=1), color=GRID, lw=3,
-              zorder=1)
-    for learner, label, color, marker in learners:
-        ax.plot(table[learner], y, marker, color=color, ms=7, mec="white",
-                mew=0.7, label=label, zorder=3)
+    # Each learner gets its own lane within a feature set, so the markers
+    # never sit on top of each other even when the AUCs are equal
+    start = metrics["auc"].min() - 0.006
+    for (learner, label, color, marker), offset in zip(learners,
+                                                       (-0.15, 0.15)):
+        ax.hlines(y + offset, start, table[learner], color=color, lw=0.9,
+                  alpha=0.35, zorder=1)
+        ax.plot(table[learner], y + offset, marker, color=color, ms=6.5,
+                mec="white", mew=0.7, label=label, zorder=3)
+    for yi in y[1::2]:
+        ax.axhspan(yi - 0.5, yi + 0.5, color=ROW_SHADE, lw=0, zorder=0)
     columns = [(1.03, "Logistic", table["logistic"]),
                (1.2, tree_label.split()[0], table[tree])]
     for x, header, values in columns:
@@ -726,7 +738,7 @@ def model_figure(metrics, gains=None):
              va="center", fontsize=8, weight="semibold")
         for yi, value in zip(y, values):
             note(ax, x, yi, f"{value:.3f}", transform=ax.get_yaxis_transform(),
-                 va="center", fontsize=8.5, color=INK)
+                 va="center", fontsize=8.5, color=INK, clip_on=False)
     note(ax, 1.4, -0.85, "Gain from\narchetypes", fontsize=8,
          weight="semibold", transform=ax.get_yaxis_transform(),
          va="center", linespacing=1.1)
@@ -738,8 +750,7 @@ def model_figure(metrics, gains=None):
     ax.set_yticks(y, models)
     ax.invert_yaxis()
     ax.set_ylim(len(models) - 0.45, -1.3)
-    low, high = metrics["auc"].min(), metrics["auc"].max()
-    ax.set_xlim(low - 0.006, high + 0.006)
+    ax.set_xlim(start, metrics["auc"].max() + 0.006)
     ax.xaxis.set_major_locator(MultipleLocator(0.01))
     ax.set_xlabel("Test AUC (142,412 ranked test matches)")
     value_grid(ax, "x")
@@ -761,53 +772,47 @@ CALIBRATION_STYLE = {"A": (SLATE_LIGHT, "o", "A: rank, heroes, bans"),
 
 def calibration_figure(calibration, models=("A", "C", "D"),
                        learner="logistic"):
-    """Calibration of the logistic models in two panels.
+    """Calibration error of the logistic models, one panel per model.
 
-    (a) Observed against predicted Team 0 win rate in ten equal-size bins,
-    with the diagonal of perfect calibration. (b) The same bins as the
-    observed minus predicted difference in percentage points, which
-    magnifies the small departures that panel (a) hides.
+    Each panel shows, for ten equal-size probability bins, the observed
+    minus the mean predicted Team 0 win rate in percentage points, as a
+    stem from zero (perfect calibration). The panels share one scale, so
+    the models compare directly; bins more than one point off are drawn
+    in terracotta, and each panel names its mean absolute error.
     """
-    fig, axes = plt.subplots(1, 2, figsize=(WIDE, 3.4),
-                             gridspec_kw={"width_ratios": [1, 1.5]})
-    worst = 0.0
-    for model in models:
-        part = calibration[calibration["model"] == f"{model}_{learner}"]
-        if not len(part):
-            continue
-        color, marker, label = CALIBRATION_STYLE.get(model,
-                                                     (MUTED, "o", model))
-        part = part.sort_values("mean_pred")
-        pred, seen = part["mean_pred"] * 100, part["observed"] * 100
-        worst = max(worst, float((seen - pred).abs().max()))
-        for ax, values in ((axes[0], seen), (axes[1], seen - pred)):
-            ax.plot(pred, values, "-", color=color, lw=1.4, alpha=0.9)
-            ax.plot(pred, values, marker, color=color, ms=5, mec="white",
-                    mew=0.6, label=label)
-    axes[0].plot([15, 85], [15, 85], color=MUTED, lw=0.9, ls=(0, (3, 2)),
-                 zorder=1)
-    axes[0].set(xlim=(15, 85), ylim=(15, 85), aspect="equal",
-                xlabel="Predicted Team 0 win chance (%)",
-                ylabel="Observed Team 0 win rate (%)")
-    axes[0].grid(True)
-    title(axes[0], "Observed against predicted", "a")
-    limit = max(2.0, np.ceil(worst + 0.5))
-    axes[1].axhspan(-1, 1, color=GRID, alpha=0.6, lw=0, zorder=0)
-    axes[1].axhline(0, color=MUTED, lw=0.9, ls=(0, (3, 2)), zorder=1)
-    note(axes[1], 16, 1.08, "within ±1 point", ha="left", va="bottom",
+    parts = {m: calibration[calibration["model"] == f"{m}_{learner}"]
+             .sort_values("mean_pred") for m in models}
+    parts = {m: p for m, p in parts.items() if len(p)}
+    errors = {m: (p["observed"] - p["mean_pred"]).to_numpy() * 100
+              for m, p in parts.items()}
+    worst = max(np.abs(e).max() for e in errors.values())
+    limit = max(2.0, np.ceil(worst + 0.4))
+    fig, axes = plt.subplots(1, len(parts), figsize=(WIDE, 3.0),
+                             sharey=True)
+    for ax, (model, part) in zip(np.atleast_1d(axes), parts.items()):
+        pred, error = part["mean_pred"].to_numpy() * 100, errors[model]
+        off = np.abs(error) > 1
+        ax.axhspan(-1, 1, color=ROW_SHADE, lw=0, zorder=0)
+        ax.axhline(0, color=INK_SOFT, lw=0.9, zorder=1)
+        ax.vlines(pred, 0, error, color=np.where(off, TERRACOTTA, SLATE),
+                  lw=1.6, zorder=2)
+        ax.scatter(pred, error, s=26, c=np.where(off, TERRACOTTA, SLATE),
+                   edgecolors="white", linewidths=0.6, zorder=3)
+        ax.set(xlim=(15, 85), ylim=(-limit, limit),
+               xlabel="Predicted Team 0 win chance (%)")
+        value_grid(ax, "y")
+        bare(ax, "bottom")
+        label = CALIBRATION_STYLE.get(model, (None, None, model))[2]
+        title(ax, label, sub=f"mean error {np.abs(error).mean():.2f} points, "
+              f"largest {np.abs(error).max():.1f}", pad=6)
+    first = np.atleast_1d(axes)[0]
+    first.set_ylabel("Observed − predicted win rate (points)")
+    note(first, 16, 1.06, "within ±1 point", ha="left", va="bottom",
          fontsize=7.8)
-    axes[1].set(xlim=(15, 85), ylim=(-limit, limit),
-                xlabel="Predicted Team 0 win chance (%)",
-                ylabel="Observed − predicted (points)")
-    value_grid(axes[1], "y")
-    title(axes[1], "Difference from perfect calibration", "b")
-    axes[1].legend(loc="lower right", fontsize=8)
-    for ax in axes:
-        bare(ax, "left bottom")
     fig.suptitle("Predicted win chances can be taken at face value: every "
-                 f"bin is within {worst:.1f} points of the diagonal",
-                 x=0.01, ha="left", y=0.99, fontsize=11, weight="semibold")
-    fig.tight_layout(w_pad=3, rect=(0, 0, 1, 0.96))
+                 f"bin is within {worst:.1f} points of the observed rate",
+                 x=0.01, ha="left", y=0.995, fontsize=11, weight="semibold")
+    fig.tight_layout(w_pad=2.5, rect=(0, 0, 1, 0.94))
     return fig
 
 
@@ -872,46 +877,50 @@ def pooled_null_figure(null_table, k):
 
     ``null_table`` is ``pooled_null_comparison.csv`` from
     ``scripts/pooled_analysis.py`` (one row per k and null: ``real``,
-    ``null_mean``, ``null_p95``, ``null_max``). Each row draws the null
-    range from its mean to its 95th percentile and the real silhouette as
-    a diamond, so the three nulls share one axis.
+    ``null_mean``, ``null_p95``, ``null_max``, ``p_value``). Each row is a
+    dumbbell from the null's 95th percentile (hollow) to the real
+    silhouette (diamond), labelled with the margin, so the length of the
+    bar is the evidence for clustering. The right column counts the null
+    draws that reach the real value.
     """
-    rows = null_table[null_table["k"] == k].reset_index(drop=True)
+    rows = null_table[null_table["k"] == k].copy()
+    rows["margin"] = rows["real"] - rows["null_p95"]
+    rows = rows.sort_values("margin", ascending=False).reset_index(drop=True)
     real = float(rows["real"].iloc[0])
-    fig, ax = plt.subplots(figsize=(NARROW, 0.5 * len(rows) + 1.55))
+    fig, ax = plt.subplots(figsize=(NARROW, 0.55 * len(rows) + 1.45))
     y = np.arange(len(rows))
-    low = min(rows["null_mean"].min(), real) - 0.012
-    high = max(rows["null_p95"].max(), real) + 0.012
     for yi, row in zip(y, rows.itertuples()):
-        ax.hlines(yi, row.null_mean, row.null_p95, color=SLATE_LIGHT, lw=7,
+        ax.hlines(yi, row.null_p95, real, color=SLATE_LIGHT, lw=2.6,
                   zorder=1)
-        ax.plot(row.null_mean, yi, "o", color=SLATE_LIGHT, ms=6, zorder=2)
-        ax.plot(row.null_p95, yi, "|", color=SLATE, ms=14, mew=2, zorder=2)
-        ax.plot(real, yi, "D", color=TERRACOTTA, ms=7, mec="white", mew=0.7,
+        ax.plot(row.null_p95, yi, "o", ms=8, mfc="white", mec=SLATE,
+                mew=1.6, zorder=2)
+        ax.plot(real, yi, "D", color=TERRACOTTA, ms=8, mec="white", mew=0.7,
                 zorder=3)
-        label = f"real {real:.3f} vs 95th pct {row.null_p95:.3f}"
-        if row.null_max > high:
-            label += f"; a few draws reach {row.null_max:.2f}"
-        note(ax, 1.01, yi, label, transform=ax.get_yaxis_transform(),
+        note(ax, (row.null_p95 + real) / 2, yi - 0.2, f"+{row.margin:.3f}",
+             ha="center", va="bottom", fontsize=8, color=INK)
+        draws = int(round(row.p_value * 101)) - 1  # draws >= real of 100
+        label = (f"p = {row.p_value:.2f}; no draw reaches it" if draws == 0
+                 else f"p = {row.p_value:.2f}; {draws} draws reach it "
+                      f"(up to {row.null_max:.2f})")
+        note(ax, 1.02, yi, label, transform=ax.get_yaxis_transform(),
              va="center", fontsize=8)
     ax.set_yticks(y, [NULL_LABELS.get(n, n) for n in rows["null"]])
-    ax.invert_yaxis()
-    ax.set_ylim(len(rows) - 0.5, -0.9)
-    ax.set_xlim(low, high)
-    ax.set_xlabel("Silhouette (Euclidean)")
+    ax.set_ylim(len(rows) - 0.5, -0.85)
+    ax.set_xlim(rows["null_p95"].min() - 0.008, real + 0.008)
+    ax.set_xlabel("Silhouette (Euclidean), pooled K-means")
     value_grid(ax, "x")
     bare(ax, "bottom")
-    handles = [Patch(color=SLATE_LIGHT, label="Null draws: mean to"),
-               plt.Line2D([], [], ls="none", marker="|", color=SLATE, ms=11,
-                          mew=2, label="95th percentile"),
+    handles = [plt.Line2D([], [], ls="none", marker="o", mfc="white",
+                          mec=SLATE, mew=1.6, label="Null, 95th percentile"),
                plt.Line2D([], [], ls="none", marker="D", color=TERRACOTTA,
                           label="Real data")]
     top_legend(ax, handles, y=0.98)
-    title(ax, "The real data are more clustered than all three "
-          "cluster-free nulls", sub=f"Pooled K-means silhouette, k = {k}, "
-          "within-hero standardized features; 100 draws per null", pad=22)
+    title(ax, "The real data are more clustered than every cluster-free "
+          "null", sub=f"k = {k}, within-hero standardized features; "
+          "100 draws per null; label: margin over the 95th percentile",
+          pad=22)
     fig.tight_layout()
-    fig.subplots_adjust(right=0.64)
+    fig.subplots_adjust(right=0.66)
     align_to_labels(fig, ax)
     return fig
 
@@ -1005,13 +1014,13 @@ def window_density_figure(points, style_col="style", windows=WINDOWS,
             for style in ("Laner", "Fighter")]
     maps = _window_maps(points, rows, windows, extent, bins, smooth,
                         count_by)
-    scale = max(np.log1p(m * 1e4).max() for m, _ in maps.values())
+    scale = max(np.log1p(m * 3e4).max() for m, _ in maps.values())
     diffs = [maps["Laner", c][0] - maps["Fighter", c][0]
              for c in range(len(windows))]
     limit = np.quantile(np.abs(np.concatenate([d.ravel() for d in diffs])),
                         0.998)
     aspect = (extent[3] - extent[2]) / (extent[1] - extent[0])
-    cell = 1.95  # map width in inches
+    cell = 1.45  # map width in inches
     width = len(windows) * cell * 1.06 + 0.75
     height = 3 * cell * aspect * 1.1 + 1.45
     fig = plt.figure(figsize=(width, height))
@@ -1025,14 +1034,14 @@ def window_density_figure(points, style_col="style", windows=WINDOWS,
             ax = fig.add_subplot(grid[r, c])
             if r < 2:
                 density, count = maps[("Laner", "Fighter")[r], c]
-                dens_img = ax.imshow(np.log1p(density * 1e4), origin="lower",
-                                     extent=extent, cmap=SEQUENTIAL, vmin=0,
-                                     vmax=scale, aspect="equal")
+                dens_img = ax.imshow(np.log1p(density * 3e4), origin="lower",
+                                     extent=extent, cmap=MAP_SEQUENTIAL,
+                                     vmin=0, vmax=scale, aspect="equal")
                 note(ax, 0.02, 0.03, f"{count:,} {unit}",
                      transform=ax.transAxes, fontsize=7.2, va="bottom")
             else:
                 diff_img = ax.imshow(diffs[c], origin="lower", extent=extent,
-                                     cmap=DIVERGING, vmin=-limit,
+                                     cmap=MAP_DIVERGING, vmin=-limit,
                                      vmax=limit, aspect="equal")
             ax.set_xticks([])
             ax.set_yticks([])

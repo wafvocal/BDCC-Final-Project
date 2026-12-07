@@ -103,7 +103,10 @@ def table(frame: pd.DataFrame, formats: dict | None = None) -> None:
     formats = {column: number_format(fmt)
                for column, fmt in (formats or {}).items()}
     # escape="html" keeps text such as array<struct<...>> visible
-    display(frame.style.hide(axis="index").format(formats, escape="html"))
+    # A dash marks cells that do not apply (for example a feature group
+    # that a model does not contain)
+    display(frame.style.hide(axis="index").format(formats, escape="html",
+                                                  na_rep="–"))
 
 
 def quiet() -> None:

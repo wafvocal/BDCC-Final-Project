@@ -41,7 +41,15 @@ SEQUENTIAL = LinearSegmentedColormap.from_list(
     "slate", ["#FFFFFF", "#DCE5EB", "#8FA9BA", "#3F6276", "#14293A"])
 DIVERGING = LinearSegmentedColormap.from_list(
     "terracotta_teal", [TERRACOTTA, "#E9B4A8", "#F4F2EE", "#9FD0D7", TEAL])
-SHAP_MAP = LinearSegmentedColormap.from_list(
+# Lighter versions for map densities: the sequential ramp stops at SLATE
+# instead of near-black, and the diverging one has a white, not warm,
+# middle, so empty map areas stay white
+MAP_SEQUENTIAL = LinearSegmentedColormap.from_list(
+    "slate_light", ["#FFFFFF", "#E8EEF2", "#B4C6D1", "#6F8C9E", SLATE])
+MAP_DIVERGING = LinearSegmentedColormap.from_list(
+    "terracotta_teal_white",
+    [TERRACOTTA, "#EBB9AE", "#FFFFFF", "#A6D5DC", TEAL])
+SHAP_MAP =LinearSegmentedColormap.from_list(
     "shap", [TEAL, "#C9C3D9", TERRACOTTA])
 
 FONTS = ["Inter 18pt", "Inter", "Helvetica Neue", "Helvetica", "Arial",

@@ -197,10 +197,20 @@ def robustness(checks: pd.DataFrame) -> Table:
          "ARI K-means vs HDBSCAN": "{:.2f}", "ARI K-means vs GMM": "{:.2f}"})
 
 
-def hdbscan_clusters(embeddings: dict, names: dict) -> Table:
-    """Size and healing profile of each HDBSCAN cluster."""
+def hdbscan_clusters(embeddings: dict, names: dict,
+                     min_z: float = 1.0) -> Table:
+    """HDBSCAN clusters that stand out in healing (Table 16).
+
+    Only the clusters whose self-healing or team healing is at least
+    ``min_z`` standard deviations from their hero's sample mean are shown:
+    the groups the text discusses. Noise (cluster -1) and the main body of
+    each hero are left out.
+    """
     frame = analysis.hdbscan_profiles(embeddings, names)
-    return Table(frame.rename(columns={
+    frame = frame[(frame["cluster"] >= 0)
+                  & ((frame["self_heal_z"].abs() >= min_z)
+                     | (frame["heal_others_z"].abs() >= min_z))]
+    return Table(frame.reset_index(drop=True).rename(columns={
         "hero": "Hero", "cluster": "HDBSCAN cluster",
         "share": "Share of sample", "archetypes": "K-means archetypes in it",
         "self_heal_z": "Self-healing (z)",
@@ -209,11 +219,16 @@ def hdbscan_clusters(embeddings: dict, names: dict) -> Table:
          "Team healing (z)": "{:+.2f}"})
 
 
-def null_test(result: pd.DataFrame) -> Table:
-    """Archetype silhouette against K-means cuts of cluster-free data."""
+def null_test(result: pd.DataFrame, top: int = 10) -> Table:
+    """Archetype silhouette against cluster-free cuts (Table 17).
+
+    Shows the ``top`` heroes with the largest excess over the null mean;
+    the summary lines printed under the table cover all heroes.
+    """
     excess = result["silhouette"] - result["null_mean"]
     frame = (result.assign(excess=excess)
-             .sort_values("excess", ascending=False))
+             .sort_values("excess", ascending=False).head(top)
+             .reset_index(drop=True))
     return Table(frame.rename(columns={
         "hero": "Hero", "k": "k", "silhouette": "Archetype silhouette",
         "null_mean": "Null mean", "null_max": "Null maximum",
@@ -393,28 +408,61 @@ def log_loss(metrics: pd.DataFrame) -> Table:
         {"AUC": "{:.4f}", "Log loss": "{:.4f}"})
 
 
+PERMUTATION_GROUPS = {"archetypes": "Archetypes", "early_lead": "Soul lead",
+                      "heroes": "Heroes", "rank": "Rank", "bans": "Bans"}
+
+
 def permutation(permutation: pd.DataFrame) -> Table:
-    """Grouped permutation importance on the test matches (Table 33)."""
-    return Table(permutation.rename(columns={
-        "model": "Model", "learner": "Learner", "group": "Feature group",
-        "auc": "AUC", "auc_permuted": "AUC permuted",
-        "auc_drop": "AUC drop"}),
-        {"AUC": "{:.4f}", "AUC permuted": "{:.4f}", "AUC drop": "{:.4f}"})
+    """AUC drop when each feature group is shuffled (Table 33).
+
+    One row per feature group and one column per model and learner, so the
+    drops of a group can be read across models.
+    """
+    frame = permutation.assign(
+        column=permutation["model"].str[0] + ", "
+        + permutation["learner"].map({"logistic": "logistic"}).fillna(
+            "XGBoost"))
+    frame = frame.pivot(index="group", columns="column", values="auc_drop")
+    order = [g for g in PERMUTATION_GROUPS if g in frame.index]
+    columns = sorted(frame.columns,
+                     key=lambda c: (c[0], c.endswith("XGBoost")))
+    frame = frame.loc[order, columns].rename(index=PERMUTATION_GROUPS)
+    frame = frame.rename_axis("Feature group (AUC drop)").reset_index()
+    frame.columns.name = None
+    return Table(frame, {c: "{:.4f}" for c in frame.columns[1:]})
 
 
-def location(location: pd.DataFrame) -> Table:
-    """Replay location metrics per archetype, all heroes (Table 34)."""
+LOCATION_COLUMNS = {"lane_frac": ("In own lane", "{:.3f}"),
+                    "path_len": ("Distance (map units)", "{:,.0f}"),
+                    "center_frac": ("Near centre", "{:.3f}"),
+                    "opp_frac": ("Opponents' half", "{:.3f}")}
+
+
+def location(location: pd.DataFrame, min_players: int = 50) -> Table:
+    """Replay location metrics per archetype, all heroes (Table 34).
+
+    One row per archetype with at least ``min_players`` replay players and
+    one column per metric, each cell the mean with its 95% bootstrap
+    interval.
+    """
     top = location[(location["hero_id"].astype(str) == "all")
                    & (location["scheme"] == "archetype")
-                   & ~location["archetype"].astype(str).str.contains(" - ")]
-    return Table(top[["archetype", "metric", "n_players", "n_matches",
-                      "mean", "ci_lo", "ci_hi"]].rename(columns={
-                          "archetype": "Archetype", "metric": "Metric",
-                          "n_players": "Players", "n_matches": "Matches",
-                          "mean": "Mean", "ci_lo": "CI low",
-                          "ci_hi": "CI high"}),
-                 {"Players": "{:,.0f}", "Matches": "{:,.0f}",
-                  "Mean": "{:.3f}", "CI low": "{:.3f}", "CI high": "{:.3f}"})
+                   & ~location["archetype"].astype(str).str.contains(" - ")
+                   & (location["n_players"] >= min_players)]
+    rows = []
+    for archetype, part in top.groupby("archetype", sort=False):
+        row = {"Archetype": archetype,
+               "Players": f"{int(part['n_players'].iloc[0]):,}"}
+        for metric, (label, fmt) in LOCATION_COLUMNS.items():
+            m = part[part["metric"] == metric]
+            if len(m):
+                m = m.iloc[0]
+                row[label] = (f"{fmt.format(m['mean'])} "
+                              f"[{fmt.format(m['ci_lo'])}, "
+                              f"{fmt.format(m['ci_hi'])}]")
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    return Table(frame.sort_values("Archetype").reset_index(drop=True), {})
 
 
 def window_models(metrics: pd.DataFrame, w_metrics: pd.DataFrame) -> Table:
