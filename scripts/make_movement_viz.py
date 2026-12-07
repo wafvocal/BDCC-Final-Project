@@ -387,7 +387,9 @@ def write_mp4(path, frames, fps):
 
 
 def run_scene(scene, t_end, fps, speed, max_frames, out_base, formats):
-    """Step ``scene`` through game time and write MP4/GIF files.
+    """Step ``scene`` through game time and write MP4/GIF/PNG files.
+
+    ``png`` writes a still of the last frame (the full trails).
 
     The speed is raised if needed so the clip has at most ``max_frames``
     frames; the badge shows the speed actually used.  Returns the paths.
@@ -410,6 +412,8 @@ def run_scene(scene, t_end, fps, speed, max_frames, out_base, formats):
         path = Path(f"{out_base}.{fmt}")
         if fmt == "mp4":
             write_mp4(path, frames, fps)
+        elif fmt == "png":
+            imageio.imwrite(path, frames[-1])
         else:
             skip = max(1, -(-len(frames) // 150))  # <= 150 GIF frames
             small = [f[::2, ::2] for f in frames[::skip]]  # half size
@@ -620,7 +624,7 @@ def positions_outputs(args, names, arch_labels):
     scene = Scene([("all players", layers_for(pos, deaths))], bounds,
                   title, args.speed, args.dpi, cards)
     made += run_scene(scene, t_end, args.fps, args.speed, args.max_frames,
-                      out / "fig16_overview", args.format)
+                      out / "fig21_trails", [*args.format, "png"])
     one = pos[pos["hero_id"] == hero] if "hero_id" in pos else pos
     if {"Laner", "Fighter"} <= set(one["style"]):  # needs archetypes
         panels = []
@@ -632,12 +636,15 @@ def positions_outputs(args, names, arch_labels):
         scene = Scene(panels, bounds, "Laner vs Fighter", args.speed,
                       args.dpi, [])
         made += run_scene(scene, t_end, args.fps, args.speed, args.max_frames,
-                          out / "fig16_laner_vs_fighter", args.format)
+                          out / "fig21_laner_vs_fighter", args.format)
     rows = []
     for style, g in pos.groupby("style"):
+        # too few replay players for a readable map (e.g. rare Healers)
+        if g[["match_id", "hero_id"]].drop_duplicates().shape[0] < 50:
+            continue
         rows.append((style, [(g[g["team"] == t], TEAM_COLORS[t])
                              for t in (0, 1)], None))
-    path = out / "fig16_occupancy.png"
+    path = out / "fig21_occupancy.png"
     small_multiples(rows, WINDOWS, bounds, path,
                     "Occupancy by archetype (amber = team 0, blue = team 1)")
     return made + [path]
