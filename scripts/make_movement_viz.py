@@ -287,7 +287,10 @@ def small_multiples(rows, windows, bounds, path, title, dpi=110):
                          color="w", fontsize=9)
         if c == 0:
             ax.set_ylabel(rows[r][0], color="w", fontsize=8)
-    fig.suptitle(title, color="w", fontsize=11)
+    import textwrap
+    # wrap long titles so narrow (one-column) grids don't cut them off
+    width = max(28, int(fig.get_figwidth() * 11))
+    fig.suptitle(textwrap.fill(title, width), color="w", fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(path, dpi=dpi, facecolor=BG)
     plt.close(fig)
