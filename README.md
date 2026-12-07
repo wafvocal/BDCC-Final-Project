@@ -25,7 +25,7 @@ Within the same hero, does a player's early-game playstyle predict winning a ran
 - **What we analyze:**
   - Clustering: ranked and unranked Normal-mode matches, after the quality filters in `prepare.filter_funnel`.
   - Win and pick rates by rank tier, the fight-score control and the outcome models: ranked matches only.
-  - Filtered size: 50,311,488 player rows in 4,192,624 matches (89.7% of the raw matches), about 77.2 GB of the raw bytes, so the clustering input is above 50 GB. Ranked: 8,539,092 rows in 711,591 matches (569,179 train, 142,412 test).
+  - Filtered size: 50,311,488 player rows in 4,192,624 matches (89.7% of the Normal-mode rows; 71.5% of the 5.86M raw matches), about 77.2 GB of the raw bytes, so the clustering input is above 50 GB. Ranked: 8,539,092 rows in 711,591 matches (569,179 train, 142,412 test).
 - **One row:** one player in one match, with hero, rank, outcome, per-tick stat arrays (net worth, damage, healing, farming), item purchases, objectives and death positions.
 - Clustering uses only the first ~8 minutes of each match, so the outcome can't leak into the archetypes. Stat ticks are 3 minutes apart early on, so in practice that means the 6:00 snapshot plus exact item and death times.
 

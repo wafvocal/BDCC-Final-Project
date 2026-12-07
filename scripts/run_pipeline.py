@@ -103,7 +103,8 @@ def parse_args():
                         help="grouped permutation importance (B and D)")
     parser.add_argument("--no-spark-permute", action="store_true",
                         help="with --permute, permute only the XGBoost "
-                        "models (the Spark permutation is heavy on the driver)")
+                        "models (the Spark permutation is heavy on the "
+                        "driver)")
     parser.add_argument("--models-only", action="store_true",
                         help="rebuild the features, reuse the archetype "
                         "assignments already in --output, and run only "

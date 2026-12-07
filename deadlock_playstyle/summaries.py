@@ -236,3 +236,42 @@ def window_permutation(permutation: pd.DataFrame) -> list[str]:
     return ["Permutation importance at 9:00 (XGBoost only; AUC drop)",
             permutation.pivot_table(index="group", columns="model",
                                     values="auc_drop").round(4).to_string()]
+
+
+def death_sample(deaths: pd.DataFrame, names: dict) -> list[str]:
+    """Heroes and size of the saved death sample (Figures 15 and 16)."""
+    heroes = deaths["hero_id"].map(names).value_counts()
+    early = (deaths["t"] < 480).sum()
+    return [f"Death sample: {len(deaths):,} deaths of {len(heroes)} heroes ("
+            + ", ".join(f"{hero} {count:,}" for hero, count in heroes.items())
+            + f"), {early:,} of them in the first eight minutes"]
+
+
+def replay_run(summary: dict) -> list[str]:
+    """What the replay job sampled, parsed and saved (Section 3.12)."""
+    rows = summary["merged_rows"]
+    return [
+        f"Replay job: {summary['matches_sampled']} matches sampled, "
+        f"{summary['matches_with_salts']} with salts, {summary['ok']} "
+        f"parsed, {summary['failed']} failed",
+        f"Downloaded {summary['download_mb'] / 1000:.1f} GB "
+        f"({summary['decompressed_mb'] / 1000:.1f} GB decompressed) on "
+        f"{summary['hosts']} core nodes in {summary['elapsed_s']:.0f} s",
+        f"Saved {rows['positions']:,} position rows and {rows['deaths']:,} "
+        "deaths"]
+
+
+def window_split(metrics: pd.DataFrame, w_metrics: pd.DataFrame
+                 ) -> list[str]:
+    """Train and test matches of the 6:00 and 9:00 runs (Section 3.11)."""
+    lines = []
+    for label, frame in (("6:00", metrics), ("9:00", w_metrics)):
+        logistic = frame[frame["learner"] == "logistic"].iloc[0]
+        tree = frame.loc[frame["learner"] != "logistic", "n_train_used"]
+        used = (f"{int(tree.min()):,}" if tree.min() == tree.max()
+                else f"{int(tree.min()):,} to {int(tree.max()):,}")
+        lines.append(
+            f"{label} run: {int(logistic['train_matches']):,} training and "
+            f"{int(logistic['test_matches']):,} test matches; XGBoost "
+            f"trained on {used} of them")
+    return lines

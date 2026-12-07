@@ -93,6 +93,15 @@ def load_location(results):
     return pd.read_csv(path)
 
 
+def load_replay_summary(results):
+    """``replays/run_summary.json`` of the replay job, or None if missing."""
+    path = Path(results, "replays", "run_summary.json")
+    if not path.exists():
+        print("<TBD: replays/run_summary.json not produced yet>")
+        return None
+    return json.loads(path.read_text())
+
+
 def replay_players(results, named):
     """Archetype and playstyle of every player in the replayed matches.
 

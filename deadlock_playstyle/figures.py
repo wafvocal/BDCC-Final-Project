@@ -40,8 +40,8 @@ def _pipeline_stages(raw):
         ("Ingest", f"Newest {raw['files']} Parquet files\nfrom the data "
                    f"lake\n{raw['size_gb']:.1f} GB, "
                    f"{raw['rows'] / 1e6:.1f}M rows", "to S3 raw/"),
-        ("Clean", f"Profile {raw['columns']} columns;\nkeep Normal-mode\n"
-                  "ranked + unranked matches", ""),
+        ("Clean", f"Profile {raw['columns']} columns;\nkeep complete\n"
+                  "Normal-mode matches\n(ranked + unranked)", ""),
         ("Describe", "12 early-game features\nper player-match\n"
                      f"(first {config.TICK_LABEL} to {config.EVENT_LABEL})",
          ""),
@@ -77,9 +77,9 @@ def pipeline_figure(raw_profile=None):
     """
     raw = {**RAW_DEFAULTS, **(raw_profile or {})}
     stages = _pipeline_stages(raw)
-    fig, ax = plt.subplots(figsize=(WIDE, 2.7))
+    fig, ax = plt.subplots(figsize=(WIDE, 3.2))
     ax.set_xlim(0, 10.5)
-    ax.set_ylim(0, 2.7)
+    ax.set_ylim(-0.5, 2.7)
     ax.axis("off")
     width, gap, y, height = 1.84, 0.3, 0.25, 1.75
     xs = [0.02 + i * (width + gap) for i in range(len(stages))]
@@ -97,6 +97,14 @@ def pipeline_figure(raw_profile=None):
                         xytext=(xs[i - 1] + width + 0.02, y + height / 2),
                         arrowprops={"arrowstyle": "-|>", "color": INK_SOFT,
                                     "lw": 1.1, "shrinkA": 0, "shrinkB": 0})
+    # Side jobs that ran on the same cluster but outside the main flow
+    ax.add_patch(FancyBboxPatch((band[0], -0.42), band[1] - band[0], 0.38,
+                                boxstyle="round,pad=0,rounding_size=0.06",
+                                facecolor="white", edgecolor="#CBD2D9",
+                                lw=1.0, ls=(0, (3, 2))))
+    ax.text(band[0] + 0.14, -0.23, "Side jobs:  stages 2 to 4 rerun "
+            "with a 9:00 window  ·  replays parsed (293 matches)",
+            fontsize=7.8, color=INK_SOFT, va="center")
     title(ax, "Data pipeline", pad=2)
     return fig
 
