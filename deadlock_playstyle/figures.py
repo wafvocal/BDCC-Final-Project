@@ -282,28 +282,23 @@ def location_figure(table, metric="lane_frac", scheme="archetype",
                 & ~table["archetype"].astype(str).str.contains(" - ")]
     top = top.assign(small=top["n_players"] < min_players).sort_values(
         ["small", "mean"], ascending=[True, False]).reset_index(drop=True)
-    fig, ax = plt.subplots(figsize=(5.4, 0.62 * len(top) + 1.4))
+    fig, ax = plt.subplots(figsize=(NARROW, 0.36 * len(top) + 1.2))
     y = np.arange(len(top))
-    labels = []
     for yi, row in zip(y, top.itertuples()):
         style = str(row.archetype)
         color = MUTED if row.small else STYLE_COLORS.get(style, SLATE)
-        # A light, thick interval with end caps and a hollow marker keeps
-        # the interval readable through the point estimate
-        ax.hlines(yi, row.ci_lo, row.ci_hi, color=color, lw=3.2,
-                  alpha=0.25 if row.small else 0.45, zorder=2)
-        ax.plot([row.ci_lo, row.ci_hi], [yi, yi], "|", color=color, ms=9,
-                mew=1.4, alpha=0.5 if row.small else 0.9, zorder=2)
-        ax.plot(row.mean, yi, STYLE_MARKERS.get(style, "o"), ms=8,
-                mfc="white", mec=color, mew=1.8, zorder=3)
-        if not row.small:
-            note(ax, row.mean, yi - 0.3, f"{row.mean:.3f}", ha="center",
-                 va="bottom", fontsize=8, color=INK)
-        count = f"n = {int(row.n_players):,}"
-        labels.append(f"{style}\n{count}" + (", too few" if row.small
-                                              else ""))
-    ax.set_yticks(y, labels, linespacing=1.15)
-    ax.set_ylim(len(top) - 0.5, -0.75)
+        ax.hlines(yi, row.ci_lo, row.ci_hi, color=color, lw=2.2,
+                  alpha=0.45 if row.small else 0.9, zorder=2)
+        ax.plot(row.mean, yi, STYLE_MARKERS.get(style, "o"), ms=7,
+                color=color, mfc="white" if row.small else color,
+                mec=color, mew=1.2, zorder=3)
+        label = f"{row.mean:.3f}   n = {int(row.n_players):,}"
+        if row.small:
+            label = f"n = {int(row.n_players):,}, too few to read"
+        note(ax, 1.01, yi, label, transform=ax.get_yaxis_transform(),
+             va="center", fontsize=8)
+    ax.set_yticks(y, top["archetype"].astype(str))
+    ax.invert_yaxis()
     ax.set_xlabel(LOCATION_LABELS.get(metric, metric.replace("_", " ")))
     value_grid(ax, "x")
     bare(ax, "bottom")
@@ -311,10 +306,10 @@ def location_figure(table, metric="lane_frac", scheme="archetype",
     laner = top.loc[top["archetype"] == "Laner", "mean"]
     heading = "Share of time in the own lane, by archetype"
     if metric == "lane_frac" and len(fighter) and len(laner):
-        heading = "Fighters stay in their own lane less than Laners"
-    ax.set_xlabel(ax.get_xlabel().replace(" spent in the own lane",
-                                          "\nspent in the own lane"))
-    title(ax, heading, sub="293 replayed matches; 95% bootstrap intervals")
+        heading = ("Fighters spend slightly less of the early game in their "
+                   "own lane than Laners")
+    title(ax, heading, sub="293 replayed matches, all heroes pooled; "
+          "lines: bootstrap 95% intervals over matches")
     fig.tight_layout()
     align_to_labels(fig, ax)
     return fig
@@ -725,8 +720,8 @@ def model_figure(metrics, gains=None):
     start = metrics["auc"].min() - 0.006
     for (learner, label, color, marker), offset in zip(learners,
                                                        (-0.15, 0.15)):
-        ax.hlines(y + offset, start, table[learner], color=color, lw=0.9,
-                  alpha=0.35, zorder=1)
+        ax.hlines(y + offset, start, table[learner], color=color, lw=2.2,
+                  alpha=0.55, zorder=1)
         ax.plot(table[learner], y + offset, marker, color=color, ms=6.5,
                 mec="white", mew=0.7, label=label, zorder=3)
     for yi in y[1::2]:
