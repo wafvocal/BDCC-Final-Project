@@ -7,11 +7,16 @@
 - **9:00 run (`w540`):** also killed at model D; resumed with `--models-only --no-spark-permute` and `DRIVER_MEMORY=4g`.
 - New knobs: env `MIN_EXECUTORS` (15), `DRIVER_MEMORY` (6g), `REPLAY_TASK_CPUS`; flags `--models-only`, `--no-spark-permute`; `code.tgz` is now built with `git archive HEAD deadlock_playstyle scripts docs/raw_file_list.json`.
 - **Results:** synced under `data/results/full/` and `data/results/w540/` (`emr_logs/`, `run_log_models`, `replays/`, `pooled_analysis/`, `location_check.csv`). The local `full/run_log` was reconstructed from the EMR stdout. Report filled (commit "Fill the report from the 100 GB full run"), fig16 and fig21 redrawn.
+- **Report:** final; every TBD filled (replays, 9:00 run, PCC), re-executed with no errors, `main.html` re-exported.
+- **Screenshots:** fig01 is the real `aws s3 ls --summarize` output (264 objects, 93.5 GiB) rendered as an image, bucket name redacted. fig03 is the cluster Summary (1 primary, 15 core; account number and public DNS blacked out).
+- **Presentation:** `bdcc-presentation/HANDOFF.md` (uncommitted) lists 83 slide edits (old → new, `deck/content.js` key, source) plus figure swaps. Decisions taken: reframe the two-archetypes slide to a continuum; 35 heroes "split into just a Fighter and a Laner (k = 2)"; leavers 10.1% of Normal-mode and 4.5% of ranked matches; Haze replaces Mina.
+- **Cluster hours:** night cluster `j-01911383HV1RYDEX467M` 21:33–04:58 (1,024 normalized instance-hours); day cluster `j-0132198IUBHRFN5AK6Q` from 05:38 (512 normalized hours at 10:37; final figure once terminated).
 - **Left for the owner:**
-  - Re-capture screenshots fig01 (S3 listing of 264 files) and fig03 (Instances tab of the 15-core cluster).
+  - Optional: a screenshot of the **Instances (Hardware)** tab (shows m5.xlarge per node) to replace fig03, taken before the cluster is terminated.
+  - Terminate `j-0132198IUBHRFN5AK6Q` (idle; auto-terminates about 13:34) and read its final hours.
   - Anonymity ruling from the professor.
   - S3 cleanup decision: 2 stale objects from 2026-11-30 remain in `results/full`: `run_log/` and `models/gbt_full/` (the local run_log was rebuilt, so check before deleting).
-  - Terminate the cluster if it is still up, and note total cluster hours.
+  - Apply the presentation edits in `bdcc-presentation/HANDOFF.md` and re-export the changed charts.
 
 (Sections 0 to 8 below are the original laptop handoff, kept for reference.)
 
