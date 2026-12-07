@@ -113,14 +113,23 @@ def raw_columns(columns: pd.DataFrame) -> Table:
 def funnel(steps: pd.DataFrame, raw_rows: int) -> Table:
     """Rows and matches kept after each filtering step."""
     frame = steps.assign(share_of_raw=steps["rows"] / raw_rows)
-    return Table(frame.rename(columns={
+    names = {
         "step": "Step (applied in order)", "rows": "Rows kept",
-        "matches": "Matches kept", "share_of_previous": "% of previous step",
+        "matches": "Matches kept", "rows_ranked": "Ranked rows",
+        "rows_unranked": "Unranked rows", "matches_ranked": "Ranked matches",
+        "matches_unranked": "Unranked matches",
+        "share_of_previous": "% of previous step",
+        "share_of_first": "% of first step",
         "share_of_ranked": "% of ranked rows",
-        "share_of_raw": "% of raw rows"}),
-        {"Rows kept": "{:,}", "Matches kept": "{:,}",
-         "% of previous step": "{:.2%}", "% of ranked rows": "{:.2%}",
-         "% of raw rows": "{:.2%}"})
+        "share_of_raw": "% of raw rows"}
+    counts = ("Rows kept", "Matches kept", "Ranked rows", "Unranked rows",
+              "Ranked matches", "Unranked matches")
+    shares = ("% of previous step", "% of first step", "% of ranked rows",
+              "% of raw rows")
+    frame = frame.rename(columns=names)
+    # Older results have only the ranked branch, so format what is present
+    return Table(frame, {c: "{:,}" for c in counts if c in frame}
+                 | {c: "{:.2%}" for c in shares if c in frame})
 
 
 FEATURE_NAMES = config.FEATURE_LABELS | {

@@ -88,7 +88,7 @@ def pipeline_figure(raw_profile=None):
                                 boxstyle="round,pad=0,rounding_size=0.08",
                                 facecolor="#EEF2F5", edgecolor="none"))
     ax.text(band[0] + 0.14, 2.43, "Apache Spark 4.1 on Amazon EMR  "
-            "(1 primary + 3 core m5.xlarge nodes)", fontsize=8,
+            "(1 primary + 15 core m5.xlarge nodes)", fontsize=8,
             color=INK_SOFT, va="top")
     for i, (x, stage) in enumerate(zip(xs, stages)):
         _stage(ax, x, y, width, height, i + 1, stage)

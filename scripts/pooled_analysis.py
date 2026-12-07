@@ -460,8 +460,8 @@ def main():
     if args.figures:
         fig_dir = Path(args.fig_dir) if args.fig_dir else ROOT / "figures"
         fig_dir.mkdir(parents=True, exist_ok=True)
-        plot_nulls(store, ks, fig_dir / "fig17_pooled_null.png")
-        plot_pca(pca, fig_dir / "fig18_pooled_pca.png")
+        plot_nulls(store, ks, fig_dir / "fig09_pooled_null.png")
+        plot_pca(pca, fig_dir / "fig10_pooled_pca.png")
     say("done")
     print(json.dumps(summary, indent=2))
     print(null_table.to_string())

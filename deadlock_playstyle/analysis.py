@@ -181,13 +181,20 @@ def _copula_sample(x: np.ndarray, rng) -> np.ndarray:
     from scipy.stats import norm, rankdata
 
     n, p = x.shape
+    # A constant feature has no correlation: keep it, copula the others
+    varying = np.flatnonzero(x.max(axis=0) > x.min(axis=0))
+    out = np.tile(x[0], (n, 1))
+    if len(varying) < 2:
+        return out
     scores = norm.ppf(np.column_stack(
-        [(rankdata(x[:, j]) - 0.5) / n for j in range(p)]))
-    draws = rng.multivariate_normal(np.zeros(p),
+        [(rankdata(x[:, j]) - 0.5) / n for j in varying]))
+    draws = rng.multivariate_normal(np.zeros(len(varying)),
                                     np.corrcoef(scores, rowvar=False), n)
     ranks = np.clip((norm.cdf(draws) * n).astype(int), 0, n - 1)
-    ordered = np.sort(x, axis=0)
-    return np.column_stack([ordered[ranks[:, j], j] for j in range(p)])
+    ordered = np.sort(x[:, varying], axis=0)
+    for col, j in enumerate(varying):
+        out[:, j] = ordered[ranks[:, col], col]
+    return out
 
 
 def cluster_null_test(sample: pd.DataFrame, k_of: pd.Series, names: dict,
