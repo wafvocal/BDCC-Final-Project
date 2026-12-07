@@ -108,6 +108,34 @@ def process_on_executor(rows, cfg, s3_out):
             yield res
 
 
+def candidate_matches(spark, path, want, seed):
+    """A small random subset of the assignments, enough to sample from.
+
+    The full assignments have one row per player (tens of millions), too
+    many for pandas on the primary. Spark keeps up to a few times the
+    per-cell quota of random matches for each hero x archetype cell, so
+    the stratified round-robin on the driver sees the same cells.
+    """
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    frame = spark.read.parquet(path)
+    cols = [c for c in ("archetype", "shared_archetype") if c in
+            frame.columns]
+    frame = frame.select("match_id", "hero_id", *cols).withColumn(
+        "cell", F.concat_ws("|", "hero_id", *cols))
+    cells = frame.select("cell").distinct().count()
+    quota = 5 * (want // max(cells, 1) + 1)  # spare matches per cell
+    ranked = frame.withColumn("r", F.row_number().over(
+        Window.partitionBy("cell").orderBy(F.rand(seed))))
+    small = (ranked.filter(F.col("r") <= quota).drop("r", "cell")
+             .toPandas())
+    small["hero_id"] = small["hero_id"].astype(str)
+    print(f"assignments: {cells} hero x archetype cells, "
+          f"{len(small):,} candidate rows", flush=True)
+    return small
+
+
 def merge_from_s3(s3_out, out_dir):
     """Copy the per-match files from ``s3_out`` and merge them locally."""
     for sub in ("positions", "deaths"):
@@ -125,10 +153,11 @@ def run(args):
         return 2
     started = time.time()
     s3_out = args.s3_out.rstrip("/")
-    assign = rr.load_assignments(args.assignments)
+    spark = SparkSession.builder.appName("replays").getOrCreate()
+    want = int(args.n * max(args.oversample, 1.0))
+    assign = candidate_matches(spark, args.assignments, want, args.seed)
     # oversample: only ~65% of matches have a salt; trim back to n below
-    chosen = rr.fr.stratified_sample(
-        assign, int(args.n * max(args.oversample, 1.0)), args.seed)
+    chosen = rr.fr.stratified_sample(assign, want, args.seed)
     plan = rr.build_plan(chosen)
     rank = {int(m): i for i, m in enumerate(chosen)}
     plan = (plan.assign(order=plan["match_id"].map(rank))
@@ -143,7 +172,6 @@ def run(args):
            "deaths": not args.no_deaths,
            "overrides": json.loads(args.column_map) if args.column_map
            else {}}
-    spark = SparkSession.builder.appName("replays").getOrCreate()
     here = Path(__file__).resolve().parent
     for name in ("run_replays.py", "fetch_replays.py"):
         spark.sparkContext.addFile(str(here / name))
